@@ -1,0 +1,401 @@
+import React, { useState } from "react";
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { ArrowRight, CalendarClock, ShieldCheck, Share2, Users, Zap } from "lucide-react";
+import { ANALYTICS_SERIES } from "../data/seedData";
+import { TRANSLATIONS } from "../i18n/translations";
+import type { FanpageAccount, Language, ScheduledPost } from "../types/app";
+
+interface OverviewViewProps {
+  lang: Language;
+  fanpages: FanpageAccount[];
+  posts: ScheduledPost[];
+  activeScenariosCount: number;
+  autoPilotEnabled: boolean;
+  nextAutoTickSeconds: number;
+  onQuickLaunchTopic: (topic: string) => void;
+  onNavigateScheduler: () => void;
+  onNavigateAutomation: () => void;
+}
+
+export function OverviewView({
+  lang,
+  fanpages,
+  posts,
+  activeScenariosCount,
+  autoPilotEnabled,
+  nextAutoTickSeconds,
+  onQuickLaunchTopic,
+  onNavigateScheduler,
+  onNavigateAutomation,
+}: OverviewViewProps) {
+  const t = TRANSLATIONS[lang].overview;
+  const [timeframe, setTimeframe] = useState<"daily" | "weekly" | "monthly">("weekly");
+  const [quickTopic, setQuickTopic] = useState("");
+
+  const totalDailyViews = fanpages.reduce((sum, p) => sum + p.dailyViews, 0);
+  const totalFollowers = fanpages.reduce((sum, p) => sum + p.followers, 0);
+  const crossEnabledCount = fanpages.filter((p) => p.crossShareEnabled).length;
+  const avgSafety =
+    fanpages.length > 0
+      ? Math.round(fanpages.reduce((sum, p) => sum + p.safetyScore, 0) / fanpages.length)
+      : 98;
+
+  const chartData = ANALYTICS_SERIES[timeframe];
+
+  const handleQuickSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickTopic.trim()) return;
+    onQuickLaunchTopic(quickTopic.trim());
+  };
+
+  return (
+    <div className="space-y-5 sm:space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
+            {t.heading}
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">{t.subtitle}</p>
+        </div>
+
+        <button
+          type="button"
+          onClick={onNavigateAutomation}
+          className="min-h-[44px] px-4 py-2 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl inline-flex items-center justify-between sm:justify-start gap-3 text-left transition-colors active:scale-[0.99]"
+        >
+          <Zap className="w-4 h-4 text-blue-600 shrink-0" />
+          <div className="text-xs">
+            <div className="font-semibold text-slate-900">
+              {autoPilotEnabled
+                ? lang === "vi"
+                  ? `${activeScenariosCount} kịch bản đang tự chạy`
+                  : `${activeScenariosCount} Auto-Scenarios Live`
+                : lang === "vi"
+                  ? "Kịch bản tự động tạm dừng"
+                  : "Auto-Pilot Paused"}
+            </div>
+            <div className="text-[11px] font-mono tabular-nums text-slate-500">
+              {autoPilotEnabled
+                ? lang === "vi"
+                  ? `Bước tự động tiếp sau 00:${String(nextAutoTickSeconds).padStart(2, "0")}`
+                  : `Next step in 00:${String(nextAutoTickSeconds).padStart(2, "0")}`
+                : lang === "vi"
+                  ? "Chạm để mở Kịch bản"
+                  : "Tap to configure"}
+            </div>
+          </div>
+          <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
+        </button>
+      </div>
+
+      {/* 2-column mobile / 4-column desktop KPI strip with tabular numerals */}
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5">
+          <div className="text-xs font-medium text-slate-500">{t.kpiReach}</div>
+          <div className="mt-2 flex flex-wrap items-baseline justify-between gap-1.5">
+            <span className="text-lg sm:text-2xl font-bold font-mono tabular-nums text-slate-900">
+              {(totalDailyViews * 30).toLocaleString("vi-VN")}
+            </span>
+            <span className="text-xs font-medium text-emerald-700 font-mono tabular-nums">
+              +28.4%
+            </span>
+          </div>
+          <div className="mt-1.5 text-[11px] sm:text-xs text-slate-500">
+            {fanpages.length} {lang === "vi" ? "kênh" : "channels"} ·{" "}
+            {totalFollowers.toLocaleString("vi-VN")} follow
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5">
+          <div className="text-xs font-medium text-slate-500">{t.kpiCrossViews}</div>
+          <div className="mt-2 flex flex-wrap items-baseline justify-between gap-1.5">
+            <span className="text-lg sm:text-2xl font-bold font-mono tabular-nums text-slate-900">
+              {Math.round(totalDailyViews * 0.36 * 7).toLocaleString("vi-VN")}
+            </span>
+            <span className="text-xs font-medium text-emerald-700 font-mono tabular-nums">
+              +41.2%
+            </span>
+          </div>
+          <div className="mt-1.5 text-[11px] sm:text-xs text-slate-500">
+            {crossEnabledCount}/{fanpages.length}{" "}
+            {lang === "vi" ? "page kéo chéo" : "cross-routing"}
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5">
+          <div className="text-xs font-medium text-slate-500">{t.kpiInteractions}</div>
+          <div className="mt-2 flex flex-wrap items-baseline justify-between gap-1.5">
+            <span className="text-lg sm:text-2xl font-bold font-mono tabular-nums text-slate-900">
+              125.600
+            </span>
+            <span className="text-xs font-medium text-emerald-700 font-mono tabular-nums">
+              +19.8%
+            </span>
+          </div>
+          <div className="mt-1.5 text-[11px] sm:text-xs text-slate-500">
+            {lang === "vi" ? "Tương tác AI tự nhiên" : "Natural AI engagement"}
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5">
+          <div className="text-xs font-medium text-slate-500">{t.kpiSafety}</div>
+          <div className="mt-2 flex flex-wrap items-baseline justify-between gap-1.5">
+            <span className="text-lg sm:text-2xl font-bold font-mono tabular-nums text-slate-900">
+              {avgSafety}/100
+            </span>
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              {lang === "vi" ? "An toàn" : "Safe"}
+            </span>
+          </div>
+          <div className="mt-1.5 text-[11px] sm:text-xs text-slate-500">
+            {lang === "vi" ? "45–165s · 0 checkpoint" : "45–165s · 0 flags"}
+          </div>
+        </div>
+      </div>
+
+      {/* Quick AI Topic-to-Campaign Launcher */}
+      <form
+        onSubmit={handleQuickSubmit}
+        className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center gap-4"
+      >
+        <div className="lg:w-80 shrink-0">
+          <h2 className="text-base font-semibold text-slate-900">{t.quickLaunchTitle}</h2>
+          <p className="mt-1 text-xs text-slate-600 leading-relaxed">{t.quickLaunchDesc}</p>
+        </div>
+        <div className="flex-1 flex flex-col sm:flex-row gap-2.5">
+          <input
+            type="text"
+            value={quickTopic}
+            onChange={(e) => setQuickTopic(e.target.value)}
+            placeholder={t.quickLaunchPlaceholder}
+            className="flex-1 px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white"
+          />
+          <button
+            type="submit"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <span>{t.quickLaunchBtn}</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+      </form>
+
+      {/* Main Analytics Chart */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">{t.performanceTitle}</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {lang === "vi"
+                ? "So sánh tổng lượt xem tự nhiên và lượt xem kéo chéo giữa các fanpage"
+                : "Total organic reach compared with automated cross-fanpage view routing"}
+            </p>
+          </div>
+          <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg self-start">
+            {(["daily", "weekly", "monthly"] as const).map((period) => (
+              <button
+                key={period}
+                type="button"
+                onClick={() => setTimeframe(period)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  timeframe === period
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {t[period]}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="h-72 w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <AreaChart data={chartData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+              <defs>
+                <linearGradient id="viewsFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#2563EB" stopOpacity={0.18} />
+                  <stop offset="95%" stopColor="#2563EB" stopOpacity={0} />
+                </linearGradient>
+                <linearGradient id="crossFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#16A34A" stopOpacity={0.18} />
+                  <stop offset="95%" stopColor="#16A34A" stopOpacity={0} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+              <XAxis
+                dataKey="label"
+                tick={{ fontSize: 12, fill: "#64748B" }}
+                axisLine={false}
+                tickLine={false}
+              />
+              <YAxis
+                tick={{ fontSize: 12, fill: "#64748B" }}
+                axisLine={false}
+                tickLine={false}
+                tickFormatter={(v) => (v >= 1000 ? `${Math.round(v / 1000)}k` : String(v))}
+              />
+              <Tooltip
+                contentStyle={{
+                  backgroundColor: "#FFFFFF",
+                  borderColor: "#E2E8F0",
+                  borderRadius: "8px",
+                  fontSize: "12px",
+                }}
+              />
+              <Area
+                type="monotone"
+                dataKey="views"
+                name={lang === "vi" ? "Tổng lượt xem" : "Total Views"}
+                stroke="#2563EB"
+                strokeWidth={2}
+                fill="url(#viewsFill)"
+              />
+              <Area
+                type="monotone"
+                dataKey="crossViews"
+                name={lang === "vi" ? "Lượt xem kéo chéo" : "Cross-Fanpage Views"}
+                stroke="#16A34A"
+                strokeWidth={2}
+                fill="url(#crossFill)"
+              />
+            </AreaChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+
+      {/* Bottom 2-column operational tables */}
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+            <h2 className="text-sm font-semibold text-slate-900">{t.activeFanpagesTitle}</h2>
+            <button
+              type="button"
+              onClick={onNavigateScheduler}
+              className="text-xs font-medium text-blue-600 hover:text-blue-700 whitespace-nowrap shrink-0"
+            >
+              {lang === "vi" ? "Quản lý tất cả" : "Manage all"}
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-100 text-xs text-slate-500">
+                  <th className="py-2.5 px-5 font-medium">{lang === "vi" ? "Kênh" : "Channel"}</th>
+                  <th className="py-2.5 px-3 font-medium text-right">
+                    {lang === "vi" ? "View / ngày" : "Daily Views"}
+                  </th>
+                  <th className="py-2.5 px-3 font-medium text-right">ER</th>
+                  <th className="py-2.5 px-5 font-medium text-right">
+                    {lang === "vi" ? "Kéo chéo" : "Cross-View"}
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {fanpages.map((page) => (
+                  <tr key={page.id} className="hover:bg-slate-50 transition-colors">
+                    <td className="py-3 px-5">
+                      <div className="font-medium text-slate-900">{page.name}</div>
+                      <div className="text-xs text-slate-500">
+                        {page.platform} · {page.handle}
+                      </div>
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-800">
+                      {page.dailyViews.toLocaleString("vi-VN")}
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-emerald-700">
+                      {page.engagementRate}%
+                    </td>
+                    <td className="py-3 px-5 text-right text-xs">
+                      {page.crossShareEnabled ? (
+                        <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                          <Share2 className="w-3.5 h-3.5" />
+                          {lang === "vi" ? "Đang bật" : "Active"}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">
+                          {lang === "vi" ? "Tạm tắt" : "Off"}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+            <h2 className="text-sm font-semibold text-slate-900">{t.upcomingQueueTitle}</h2>
+            <button
+              type="button"
+              onClick={onNavigateScheduler}
+              className="text-xs font-medium text-blue-600 hover:text-blue-700 whitespace-nowrap shrink-0"
+            >
+              {lang === "vi" ? "Mở lịch đăng" : "Open scheduler"}
+            </button>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {posts.slice(0, 4).map((post) => (
+              <div key={post.id} className="px-5 py-3.5 hover:bg-slate-50 transition-colors">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-slate-900 truncate">{post.title}</div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+                      <span>{post.targetPage}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                        <CalendarClock className="w-3.5 h-3.5" />
+                        {post.scheduledAt}
+                      </span>
+                      {post.crossSharePages.length > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 text-blue-700">
+                            <Users className="w-3.5 h-3.5" />+{post.crossSharePages.length}{" "}
+                            {lang === "vi" ? "page kéo chéo" : "cross-pages"}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <span
+                    className={`text-xs font-medium whitespace-nowrap shrink-0 ${
+                      post.status === "published"
+                        ? "text-emerald-700"
+                        : post.status === "scheduled"
+                          ? "text-blue-700"
+                          : "text-amber-700"
+                    }`}
+                  >
+                    {post.status === "published"
+                      ? lang === "vi"
+                        ? "Đã đăng"
+                        : "Published"
+                      : post.status === "scheduled"
+                        ? lang === "vi"
+                          ? "Đã lên lịch"
+                          : "Scheduled"
+                        : lang === "vi"
+                          ? "Chờ duyệt"
+                          : "Pending"}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
