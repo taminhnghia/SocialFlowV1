@@ -27,11 +27,13 @@ import {
   recordBankPaymentEvent,
   recordInboundWebhookEvent,
   recordShippingStatusWebhook,
+  registerSafeUrlValidator,
   runCronSweep,
   startAutonomousCronWorker,
   syncCronQueue,
   triggerDailyRoutineNow,
   updateDailyRoutine,
+  verifyCronSecret,
   verifyInboundWebhookSecret,
 } from "./server/autonomousRuntime";
 
@@ -39,7 +41,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: "2mb" }));
 
@@ -1557,6 +1559,18 @@ app.post("/api/automation/cron/sync", (req, res) => {
   res.json(updated);
 });
 
+app.get("/api/automation/cron/tick", async (req, res) => {
+  if (!verifyCronSecret(req.header("authorization"))) {
+    res.status(401).json({ error: "Unauthorized cron invocation." });
+    return;
+  }
+  const result = await runCronSweep({ forceNextOne: false });
+  res.json({
+    ...result,
+    runtime: getAutonomousRuntimeStatus(),
+  });
+});
+
 app.post("/api/automation/cron/tick", async (req, res) => {
   const { forceNextOne = false } = (req.body || {}) as { forceNextOne?: boolean };
   const result = await runCronSweep({ forceNextOne: Boolean(forceNextOne) });
@@ -1725,9 +1739,12 @@ app.post("/api/automation/cron/ack-shipping", (req, res) => {
   res.json({ acknowledged, runtime: getAutonomousRuntimeStatus() });
 });
 
+// Always register outbound URL safety validator (active in both Node server & Vercel Serverless)
+registerSafeUrlValidator(isSafeExternalWebhookUrl);
+
 async function startServer() {
   startAutonomousCronWorker(isSafeExternalWebhookUrl);
-  if (process.env.NODE_ENV !== "production") {
+  if (!process.env.VERCEL && process.env.NODE_ENV !== "production") {
     // Serve a clean no-WebSocket @vite/client shim so HMR WebSocket errors never occur behind HTTPS proxies
     app.get("/@vite/client", (_req, res) => {
       res.setHeader("Content-Type", "application/javascript; charset=utf-8");
@@ -1795,4 +1812,9 @@ export class ErrorOverlay {}
   });
 }
 
-startServer();
+if (!process.env.VERCEL) {
+  void startServer();
+}
+
+export { app };
+export default app;

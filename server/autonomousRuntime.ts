@@ -379,9 +379,13 @@ export async function runCronSweep(options?: { forceNextOne?: boolean }): Promis
   return { sweptAt: state.lastSweepAt, dispatchedIds, firedRoutines };
 }
 
-export function startAutonomousCronWorker(urlValidator: (url: string) => boolean): void {
+export function registerSafeUrlValidator(urlValidator: (url: string) => boolean): void {
   isSafeUrlValidator = urlValidator;
-  if (sweepInterval) return;
+}
+
+export function startAutonomousCronWorker(urlValidator: (url: string) => boolean): void {
+  registerSafeUrlValidator(urlValidator);
+  if (process.env.VERCEL || sweepInterval) return;
   sweepInterval = setInterval(() => {
     void runCronSweep();
   }, 30_000);
@@ -510,6 +514,19 @@ export function verifyInboundWebhookSecret(providedHeader: string | undefined): 
   const incoming = String(providedHeader || "").trim();
   if (!incoming) return false;
   const a = Buffer.from(configuredSecret, "utf8");
+  const b = Buffer.from(incoming, "utf8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+export function verifyCronSecret(authorizationHeader: string | undefined): boolean {
+  const configuredSecret = (process.env.CRON_SECRET || "").trim();
+  if (!configuredSecret) {
+    return true;
+  }
+  const expected = `Bearer ${configuredSecret}`;
+  const incoming = String(authorizationHeader || "").trim();
+  const a = Buffer.from(expected, "utf8");
   const b = Buffer.from(incoming, "utf8");
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
