@@ -1,15 +1,22 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   CalendarClock,
+  CalendarDays,
   Check,
   CheckCircle2,
+  Link2,
+  List,
   Loader2,
   Plus,
+  Repeat,
   Send,
   Share2,
+  ShieldCheck,
   SkipForward,
+  Sparkles,
   Trash2,
   Users,
+  Wand2,
   X,
 } from "lucide-react";
 import { TRANSLATIONS } from "../i18n/translations";
@@ -21,9 +28,23 @@ import type {
   SocialPlatform,
 } from "../types/app";
 import { aiPost } from "../utils/aiClient";
+import {
+  buildRecycledPost,
+  findEvergreenWinners,
+  type RecycleAngle,
+} from "../utils/evergreenRecycle";
+import { auditPostBeforePublish, autoFixPostContent } from "../utils/prePublishAudit";
+import {
+  buildUtmUrl,
+  dispatchLivePublish,
+  getAutoPublishConfig,
+} from "../utils/publishBridge";
+import { AbHeadlineLabTab } from "./AbHeadlineLabTab";
+import { SeasonalCampaignsTab } from "./SeasonalCampaignsTab";
 
 interface SchedulerViewProps {
   lang: Language;
+  initialTab?: string;
   fanpages: FanpageAccount[];
   posts: ScheduledPost[];
   persona: PersonaProfile;
@@ -34,8 +55,19 @@ interface SchedulerViewProps {
   onDeletePost: (id: string) => void;
 }
 
+const VALID_SCHEDULER_TABS = [
+  "fanpages",
+  "schedule",
+  "seasonal",
+  "ab-lab",
+  "evergreen",
+  "quick-approve",
+  "groups",
+] as const;
+
 export function SchedulerView({
   lang,
+  initialTab,
   fanpages,
   posts,
   persona,
@@ -46,9 +78,21 @@ export function SchedulerView({
   onDeletePost,
 }: SchedulerViewProps) {
   const t = TRANSLATIONS[lang].scheduler;
-  const [activeTab, setActiveTab] = useState<"fanpages" | "schedule" | "quick-approve" | "groups">(
-    "fanpages",
+  const [activeTab, setActiveTab] = useState<(typeof VALID_SCHEDULER_TABS)[number]>(() =>
+    initialTab && (VALID_SCHEDULER_TABS as readonly string[]).includes(initialTab)
+      ? (initialTab as (typeof VALID_SCHEDULER_TABS)[number])
+      : "fanpages",
   );
+
+  useEffect(() => {
+    if (initialTab && (VALID_SCHEDULER_TABS as readonly string[]).includes(initialTab)) {
+      setActiveTab(initialTab as (typeof VALID_SCHEDULER_TABS)[number]);
+    }
+  }, [initialTab]);
+  const [recycleOffsetDays, setRecycleOffsetDays] = useState<number>(30);
+  const [angleByPostId, setAngleByPostId] = useState<Record<string, RecycleAngle>>({});
+  const [recycledIds, setRecycledIds] = useState<Record<string, boolean>>({});
+  const [recycleNotice, setRecycleNotice] = useState<string | null>(null);
   const [deckIndex, setDeckIndex] = useState(0);
   const [touchStartX, setTouchStartX] = useState<number | null>(null);
   const [deckToast, setDeckToast] = useState<string | null>(null);
@@ -66,6 +110,23 @@ export function SchedulerView({
   const [postTime, setPostTime] = useState("2026-12-04 20:00");
   const [crossTargets, setCrossTargets] = useState<string[]>([]);
   const [statusFilter, setStatusFilter] = useState<"all" | ScheduledPost["status"]>("all");
+  const [scheduleViewMode, setScheduleViewMode] = useState<"list" | "week">("list");
+
+  // 7-Day Batch Content Calendar Generator & Live Publish feedback
+  const [batchTopic, setBatchTopic] = useState(
+    lang === "vi"
+      ? "Cà phê rang mộc Cầu Đất & giải pháp nguồn hạt B2B ROAR COFFEE"
+      : "Specialty highland roasted coffee & B2B cafe solutions",
+  );
+  const [batchWebsite, setBatchWebsite] = useState(() => getAutoPublishConfig().defaultWebsiteUrl);
+  const [batchLoading, setBatchLoading] = useState(false);
+  const [batchNotice, setBatchNotice] = useState<string | null>(null);
+  const [publishingPostId, setPublishingPostId] = useState<string | null>(null);
+  const [publishFeedback, setPublishFeedback] = useState<string | null>(null);
+
+  // Quick UTM Link Builder inside Post Composer
+  const [utmCampaign, setUtmCampaign] = useState("roar_organic");
+  const [utmCopied, setUtmCopied] = useState(false);
 
   // Groups & Forums AI Spinner
   const [groupDraft, setGroupDraft] = useState(
@@ -167,6 +228,91 @@ export function SchedulerView({
   const filteredPosts =
     statusFilter === "all" ? posts : posts.filter((p) => p.status === statusFilter);
 
+  const handleGenerateWeeklyBatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!batchTopic.trim()) return;
+    setBatchLoading(true);
+    setBatchNotice(null);
+    try {
+      const res = await aiPost("/api/ai/weekly-batch", {
+        brandTopic: batchTopic,
+        websiteUrl: batchWebsite,
+        personaName: persona.name,
+        targetPages: fanpages.map((f) => f.name),
+        language: lang,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Không thể sinh lịch đăng 7 ngày.");
+      const generated = (data.posts || []) as {
+        title: string;
+        content: string;
+        contentType: ScheduledPost["contentType"];
+        platform: SocialPlatform;
+        targetPage: string;
+        scheduledAt: string;
+        crossSharePages: string[];
+        estimatedReach: number;
+      }[];
+      generated.forEach((item) => {
+        onAddPost({
+          title: item.title,
+          content: item.content,
+          contentType: item.contentType || "post",
+          platform: item.platform || "facebook",
+          targetPage: item.targetPage || fanpages[0]?.name || "ROAR COFFEE® Vietnam",
+          scheduledAt: item.scheduledAt,
+          crossSharePages: item.crossSharePages || [],
+          status: "scheduled",
+          estimatedReach: item.estimatedReach || 28000,
+        });
+      });
+      setBatchNotice(
+        data.summary ||
+          (lang === "vi"
+            ? `Đã tự động xếp lịch ${generated.length} bài cho 7 ngày tới!`
+            : `Auto-scheduled ${generated.length} balanced posts for the next 7 days!`),
+      );
+      setScheduleViewMode("week");
+    } catch (err) {
+      setBatchNotice(err instanceof Error ? err.message : "Lỗi tạo lịch 7 ngày.");
+    } finally {
+      setBatchLoading(false);
+    }
+  };
+
+  const handlePublishNowLive = async (post: ScheduledPost) => {
+    setPublishingPostId(post.id);
+    setPublishFeedback(null);
+    try {
+      const result = await dispatchLivePublish(post);
+      onUpdatePostStatus(post.id, "published");
+      setPublishFeedback(`[${post.targetPage}] ${result.channelSummary}`);
+    } finally {
+      setPublishingPostId(null);
+    }
+  };
+
+  const handleAppendUtmLink = () => {
+    const activePage = fanpages.find((f) => f.name === postTarget) ?? fanpages[0];
+    const utmUrl = buildUtmUrl({
+      baseUrl: batchWebsite || "https://www.roarcoffee.vn",
+      source: activePage?.platform || "facebook",
+      medium: activePage?.name || "fanpage",
+      campaign: utmCampaign || "socialflow",
+    });
+    setPostContent((prev) => (prev.trim() ? `${prev.trim()}\n\n👉 Xem chi tiết: ${utmUrl}` : utmUrl));
+    setUtmCopied(true);
+    window.setTimeout(() => setUtmCopied(false), 1600);
+  };
+
+  const groupedByDate = filteredPosts.reduce<Record<string, ScheduledPost[]>>((acc, post) => {
+    const dateKey = post.scheduledAt.split(" ")[0] || "Chưa xếp ngày";
+    if (!acc[dateKey]) acc[dateKey] = [];
+    acc[dateKey].push(post);
+    return acc;
+  }, {});
+  const sortedDateKeys = Object.keys(groupedByDate).sort();
+
   const reviewablePosts = posts.filter((p) => p.status !== "published");
   const currentDeckPost =
     reviewablePosts.length > 0 ? reviewablePosts[deckIndex % reviewablePosts.length] : null;
@@ -205,6 +351,48 @@ export function SchedulerView({
     setDeckIndex((i) => (i + 1) % reviewablePosts.length);
   };
 
+  const evergreenCandidates = findEvergreenWinners(posts);
+
+  const handleRecycleSingle = (source: ScheduledPost, fallbackAngle: RecycleAngle) => {
+    const angle = angleByPostId[source.id] || fallbackAngle;
+    const recycled = buildRecycledPost({
+      source,
+      angle,
+      offsetDays: recycleOffsetDays,
+      lang,
+    });
+    onAddPost(recycled);
+    setRecycledIds((prev) => ({ ...prev, [source.id]: true }));
+    setRecycleNotice(
+      lang === "vi"
+        ? `Đã tái chế "${source.title}" sang góc nhìn mới và xếp lịch vào ${recycled.scheduledAt}.`
+        : `Recycled "${source.title}" and scheduled for ${recycled.scheduledAt}.`,
+    );
+  };
+
+  const handleRecycleAllWinners = () => {
+    const pending = evergreenCandidates.filter((c) => !recycledIds[c.post.id]);
+    if (pending.length === 0) return;
+    const nextDone: Record<string, boolean> = { ...recycledIds };
+    pending.forEach((candidate, idx) => {
+      const angle = angleByPostId[candidate.post.id] || candidate.recommendedAngle;
+      const recycled = buildRecycledPost({
+        source: candidate.post,
+        angle,
+        offsetDays: recycleOffsetDays + idx * 2,
+        lang,
+      });
+      onAddPost(recycled);
+      nextDone[candidate.post.id] = true;
+    });
+    setRecycledIds(nextDone);
+    setRecycleNotice(
+      lang === "vi"
+        ? `Đã tự động tái chế ${pending.length} bài tương tác cao nhất sang góc nhìn mới & xếp rải cách 2 ngày vào Lịch đăng!`
+        : `Auto-recycled ${pending.length} top evergreen posts with fresh angles into your schedule!`,
+    );
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -214,16 +402,25 @@ export function SchedulerView({
         </div>
         <div className="flex items-center p-1 bg-slate-100 rounded-xl self-start overflow-x-auto max-w-full">
           {[
-            { id: "fanpages", label: t.fanpagesTab },
-            { id: "schedule", label: t.scheduleTab },
+            { id: "fanpages", label: lang === "vi" ? `Fanpage (${fanpages.length})` : `Pages (${fanpages.length})` },
+            { id: "schedule", label: lang === "vi" ? "Lịch & Soi Bài" : "Schedule & Audit" },
+            { id: "seasonal", label: lang === "vi" ? "Mùa Vụ & Lễ" : "Seasonal" },
+            { id: "ab-lab", label: lang === "vi" ? "Test A/B" : "A/B Lab" },
+            {
+              id: "evergreen",
+              label:
+                lang === "vi"
+                  ? `Tái Chế (${evergreenCandidates.length})`
+                  : `Recycle (${evergreenCandidates.length})`,
+            },
             {
               id: "quick-approve",
               label:
                 lang === "vi"
                   ? `Duyệt 1-Chạm (${reviewablePosts.length})`
-                  : `Quick Approve (${reviewablePosts.length})`,
+                  : `Approve (${reviewablePosts.length})`,
             },
-            { id: "groups", label: t.groupsTab },
+            { id: "groups", label: lang === "vi" ? "Hội Nhóm" : "Groups" },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -400,196 +597,471 @@ export function SchedulerView({
         </div>
       )}
 
-      {/* TAB 2: Custom Time-Slot Automated Scheduler */}
+      {/* TAB 2: Custom Time-Slot Automated Scheduler + 7-Day Batch Generator & Calendar */}
       {activeTab === "schedule" && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+        <div className="space-y-5">
+          {/* 1-Click 7-Day Balanced Content Calendar Batch Generator */}
           <form
-            onSubmit={handleCreatePost}
-            className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4 self-start"
+            onSubmit={handleGenerateWeeklyBatch}
+            className="bg-white border border-slate-200 rounded-xl p-5 space-y-3"
           >
-            <h2 className="text-sm font-semibold text-slate-900">{t.addSchedule}</h2>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === "vi" ? "Tiêu đề chiến dịch / bài viết" : "Post Title"}
-              </label>
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 inline-flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-blue-600" />
+                  <span>
+                    {lang === "vi"
+                      ? "Tự Sinh Lịch Đăng 7 Ngày Cân Bằng (40% Giá trị · 30% Đời thường · 20% Cộng đồng · 10% Bán hàng)"
+                      : "1-Click 7-Day Balanced Content Calendar Generator"}
+                  </span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {lang === "vi"
+                    ? "Tự động phân bổ 7 bài chủ lực qua cụm Fanpage + gắn sẵn link UTM đo đơn về website."
+                    : "Auto-distributes 7 balanced posts across your pages with UTM conversion tracking."}
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
               <input
                 type="text"
-                required
-                value={postTitle}
-                onChange={(e) => setPostTitle(e.target.value)}
-                placeholder={lang === "vi" ? "Ví dụ: Chia sẻ câu chuyện cuối tuần..." : "Weekend story..."}
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                value={batchTopic}
+                onChange={(e) => setBatchTopic(e.target.value)}
+                placeholder={lang === "vi" ? "Chủ đề trọng tâm tuần này..." : "Weekly brand focus..."}
+                className="md:col-span-6 min-h-[42px] px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === "vi" ? "Nội dung bài đăng" : "Post Content"}
-              </label>
-              <textarea
-                rows={4}
-                required
-                value={postContent}
-                onChange={(e) => setPostContent(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+              <input
+                type="url"
+                value={batchWebsite}
+                onChange={(e) => setBatchWebsite(e.target.value)}
+                placeholder="https://www.roarcoffee.vn"
+                className="md:col-span-3 min-h-[42px] px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
+              <button
+                type="submit"
+                disabled={batchLoading}
+                className="md:col-span-3 min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg whitespace-nowrap"
+              >
+                {batchLoading ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <CalendarDays className="w-4 h-4" />
+                )}
+                <span>
+                  {batchLoading
+                    ? lang === "vi"
+                      ? "Đang xếp lịch 7 ngày..."
+                      : "Planning..."
+                    : lang === "vi"
+                      ? "Tự xếp lịch 7 ngày"
+                      : "Generate 7-Day Plan"}
+                </span>
+              </button>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  {lang === "vi" ? "Fanpage đăng chính" : "Primary Fanpage"}
-                </label>
-                <select
-                  value={postTarget}
-                  onChange={(e) => setPostTarget(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
-                >
-                  {fanpages.map((p) => (
-                    <option key={p.id} value={p.name}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+            {batchNotice && (
+              <div className="p-2.5 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg">
+                {batchNotice}
               </div>
+            )}
+          </form>
+
+          {publishFeedback && (
+            <div className="p-3 text-xs text-blue-900 bg-blue-50 border border-blue-200 rounded-xl flex items-center justify-between gap-3">
+              <span>{publishFeedback}</span>
+              <button
+                type="button"
+                onClick={() => setPublishFeedback(null)}
+                className="font-semibold text-blue-700 shrink-0"
+              >
+                {lang === "vi" ? "Đóng" : "Dismiss"}
+              </button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+            <form
+              onSubmit={handleCreatePost}
+              className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4 self-start"
+            >
+              <h2 className="text-sm font-semibold text-slate-900">{t.addSchedule}</h2>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  {lang === "vi" ? "Khung giờ cụ thể" : "Exact Time Slot"}
+                  {lang === "vi" ? "Tiêu đề chiến dịch / bài viết" : "Post Title"}
                 </label>
                 <input
                   type="text"
-                  value={postTime}
-                  onChange={(e) => setPostTime(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg"
+                  required
+                  value={postTitle}
+                  onChange={(e) => setPostTitle(e.target.value)}
+                  placeholder={lang === "vi" ? "Ví dụ: Chia sẻ công thức pha Phin sáng..." : "Weekend story..."}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
               </div>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                {t.crossShareMatrix} (+30–45 phút tự động kéo view chéo)
-              </label>
-              <div className="flex flex-wrap gap-1.5">
-                {fanpages
-                  .filter((p) => p.name !== postTarget)
-                  .map((p) => {
-                    const selected = crossTargets.includes(p.name);
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() =>
-                          setCrossTargets((prev) =>
-                            prev.includes(p.name)
-                              ? prev.filter((item) => item !== p.name)
-                              : [...prev, p.name],
-                          )
-                        }
-                        className={`px-2.5 py-1 text-xs rounded-md border transition-colors ${
-                          selected
-                            ? "bg-blue-50 border-blue-200 text-blue-700 font-medium"
-                            : "bg-slate-50 border-slate-200 text-slate-600"
-                        }`}
-                      >
-                        {p.name}
-                      </button>
-                    );
-                  })}
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  {lang === "vi" ? "Nội dung bài đăng" : "Post Content"}
+                </label>
+                <textarea
+                  rows={4}
+                  required
+                  value={postContent}
+                  onChange={(e) => setPostContent(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
               </div>
-            </div>
-            <button
-              type="submit"
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors"
-            >
-              <CalendarClock className="w-4 h-4" />
-              <span>{lang === "vi" ? "Lưu vào hàng đợi tự động" : "Save to Automated Queue"}</span>
-            </button>
-          </form>
 
-          <div className="xl:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-sm font-semibold text-slate-900">
-                {lang === "vi" ? "Hàng đợi bài viết" : "Scheduled Queue"} ({filteredPosts.length})
-              </h2>
-              <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg">
-                {(["all", "scheduled", "pending_approval", "published"] as const).map((st) => (
+              {/* Built-in UTM Conversion Link Appender */}
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+                <div className="text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1.5">
+                  <Link2 className="w-3.5 h-3.5 text-blue-600" />
+                  <span>
+                    {lang === "vi"
+                      ? "Gắn Link UTM đo đơn về Website"
+                      : "Append Trackable UTM Website Link"}
+                  </span>
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={utmCampaign}
+                    onChange={(e) => setUtmCampaign(e.target.value)}
+                    placeholder="ten_chien_dich"
+                    className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
+                  />
                   <button
-                    key={st}
                     type="button"
-                    onClick={() => setStatusFilter(st)}
-                    className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap ${
-                      statusFilter === st ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
-                    }`}
+                    onClick={handleAppendUtmLink}
+                    className="px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md whitespace-nowrap shrink-0"
                   >
-                    {st === "all"
+                    {utmCopied
                       ? lang === "vi"
-                        ? "Tất cả"
-                        : "All"
-                      : st === "scheduled"
-                        ? lang === "vi"
-                          ? "Đã lên lịch"
-                          : "Scheduled"
-                        : st === "pending_approval"
-                          ? lang === "vi"
-                            ? "Chờ duyệt"
-                            : "Pending"
-                          : lang === "vi"
-                            ? "Đã đăng"
-                            : "Published"}
+                        ? "Đã chèn UTM!"
+                        : "Inserted!"
+                      : lang === "vi"
+                        ? "+ Chèn link UTM"
+                        : "+ Insert UTM"}
                   </button>
-                ))}
+                </div>
               </div>
-            </div>
 
-            <div className="divide-y divide-slate-100">
-              {filteredPosts.map((post) => (
-                <div key={post.id} className="p-5 hover:bg-slate-50 transition-colors space-y-2.5">
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="min-w-0">
-                      <h3 className="text-sm font-semibold text-slate-900">{post.title}</h3>
-                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                        <span>{post.targetPage}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums">{post.scheduledAt}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums">
-                          ~{post.estimatedReach.toLocaleString("vi-VN")} reach
+              {/* Live Pre-Publish Viral & Anti-Shadowban Audit Panel */}
+              {(postTitle.trim() || postContent.trim()) && (() => {
+                const report = auditPostBeforePublish(postTitle, postContent);
+                return (
+                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                        <ShieldCheck
+                          className={`w-4 h-4 ${
+                            report.totalScore >= 80
+                              ? "text-emerald-600"
+                              : report.totalScore >= 60
+                                ? "text-amber-600"
+                                : "text-red-600"
+                          }`}
+                        />
+                        <span>
+                          {lang === "vi"
+                            ? `Điểm Soi Bài Trước Khi Đăng: ${report.totalScore}/100 (Hạng ${report.grade})`
+                            : `Pre-Publish Audit: ${report.totalScore}/100 (Grade ${report.grade})`}
                         </span>
                       </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {post.status !== "published" && (
+                      {report.totalScore < 92 && (
                         <button
                           type="button"
-                          onClick={() => onUpdatePostStatus(post.id, "published")}
-                          title={lang === "vi" ? "Đăng ngay" : "Publish now"}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-md"
+                          onClick={() => {
+                            const fixed = autoFixPostContent({
+                              title: postTitle,
+                              content: postContent,
+                              websiteUrl: batchWebsite,
+                              targetPage: postTarget,
+                              lang,
+                            });
+                            setPostTitle(fixed.title);
+                            setPostContent(fixed.content);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md whitespace-nowrap"
                         >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>{lang === "vi" ? "Đăng ngay" : "Publish"}</span>
+                          <Wand2 className="w-3 h-3" />
+                          <span>{lang === "vi" ? "Tối ưu 1 chạm" : "1-Click Fix"}</span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => onDeletePost(post.id)}
-                        aria-label="Delete scheduled post"
-                        className="p-1.5 text-slate-400 hover:text-red-600 rounded-md"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {report.criteria.map((c) => (
+                        <div
+                          key={c.id}
+                          className="p-2 rounded-lg bg-white border border-slate-200 text-[11px] space-y-0.5"
+                        >
+                          <div className="flex items-center justify-between font-semibold">
+                            <span className="text-slate-800">
+                              {lang === "vi" ? c.labelVi : c.labelEn}
+                            </span>
+                            <span
+                              className={`font-mono ${
+                                c.status === "pass"
+                                  ? "text-emerald-700"
+                                  : c.status === "warn"
+                                    ? "text-amber-700"
+                                    : "text-red-700"
+                              }`}
+                            >
+                              {c.score}/{c.maxScore}
+                            </span>
+                          </div>
+                          <p className="text-slate-500 leading-snug">
+                            {lang === "vi" ? c.noteVi : c.noteEn}
+                          </p>
+                        </div>
+                      ))}
                     </div>
                   </div>
-                  <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
-                    {post.content}
-                  </p>
-                  {post.crossSharePages.length > 0 && (
-                    <div className="flex items-center gap-1.5 text-xs text-blue-700">
-                      <Share2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        {lang === "vi" ? "Kéo view chéo tới:" : "Cross-sharing to:"}{" "}
-                        {post.crossSharePages.join(", ")}
-                      </span>
-                    </div>
-                  )}
+                );
+              })()}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    {lang === "vi" ? "Fanpage đăng chính" : "Primary Fanpage"}
+                  </label>
+                  <select
+                    value={postTarget}
+                    onChange={(e) => setPostTarget(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
+                  >
+                    {fanpages.map((p) => (
+                      <option key={p.id} value={p.name}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-              ))}
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    {lang === "vi" ? "Khung giờ cụ thể" : "Exact Time Slot"}
+                  </label>
+                  <input
+                    type="text"
+                    value={postTime}
+                    onChange={(e) => setPostTime(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  {t.crossShareMatrix} (+30–45 phút tự động kéo view chéo)
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {fanpages
+                    .filter((p) => p.name !== postTarget)
+                    .map((p) => {
+                      const selected = crossTargets.includes(p.name);
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() =>
+                            setCrossTargets((prev) =>
+                              prev.includes(p.name)
+                                ? prev.filter((item) => item !== p.name)
+                                : [...prev, p.name],
+                            )
+                          }
+                          className={`px-2.5 py-1 text-xs rounded-md border transition-colors ${
+                            selected
+                              ? "bg-blue-50 border-blue-200 text-blue-700 font-medium"
+                              : "bg-slate-50 border-slate-200 text-slate-600"
+                          }`}
+                        >
+                          {p.name}
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
+              <button
+                type="submit"
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors"
+              >
+                <CalendarClock className="w-4 h-4" />
+                <span>{lang === "vi" ? "Lưu vào hàng đợi tự động" : "Save to Automated Queue"}</span>
+              </button>
+            </form>
+
+            <div className="xl:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    {lang === "vi" ? "Hàng đợi bài viết" : "Scheduled Queue"} ({filteredPosts.length})
+                  </h2>
+                  <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => setScheduleViewMode("list")}
+                      className={`px-2 py-1 text-[11px] font-medium rounded-md inline-flex items-center gap-1 ${
+                        scheduleViewMode === "list"
+                          ? "bg-white text-slate-900 shadow-xs"
+                          : "text-slate-600"
+                      }`}
+                    >
+                      <List className="w-3 h-3" />
+                      <span>{lang === "vi" ? "Danh sách" : "List"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setScheduleViewMode("week")}
+                      className={`px-2 py-1 text-[11px] font-medium rounded-md inline-flex items-center gap-1 ${
+                        scheduleViewMode === "week"
+                          ? "bg-white text-slate-900 shadow-xs"
+                          : "text-slate-600"
+                      }`}
+                    >
+                      <CalendarDays className="w-3 h-3" />
+                      <span>{lang === "vi" ? "Lịch theo ngày" : "By Day"}</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg">
+                  {(["all", "scheduled", "pending_approval", "published"] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setStatusFilter(st)}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap ${
+                        statusFilter === st ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
+                      }`}
+                    >
+                      {st === "all"
+                        ? lang === "vi"
+                          ? "Tất cả"
+                          : "All"
+                        : st === "scheduled"
+                          ? lang === "vi"
+                            ? "Đã lên lịch"
+                            : "Scheduled"
+                          : st === "pending_approval"
+                            ? lang === "vi"
+                              ? "Chờ duyệt"
+                              : "Pending"
+                            : lang === "vi"
+                              ? "Đã đăng"
+                              : "Published"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {scheduleViewMode === "week" ? (
+                <div className="p-4 space-y-4">
+                  {sortedDateKeys.map((dateKey) => (
+                    <div key={dateKey} className="border border-slate-200 rounded-xl overflow-hidden">
+                      <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs">
+                        <span className="font-mono font-semibold text-slate-900">{dateKey}</span>
+                        <span className="text-slate-500">
+                          {groupedByDate[dateKey].length} {lang === "vi" ? "bài đăng" : "posts"}
+                        </span>
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {groupedByDate[dateKey].map((post) => (
+                          <div
+                            key={post.id}
+                            className="p-3.5 flex items-start justify-between gap-3 hover:bg-slate-50"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 text-xs">
+                                <span className="font-mono font-semibold text-blue-700">
+                                  {post.scheduledAt.split(" ")[1] || "19:30"}
+                                </span>
+                                <span className="text-slate-500 truncate">{post.targetPage}</span>
+                              </div>
+                              <div className="text-xs font-semibold text-slate-900 mt-0.5 line-clamp-1">
+                                {post.title}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {post.status !== "published" && (
+                                <button
+                                  type="button"
+                                  disabled={publishingPostId === post.id}
+                                  onClick={() => void handlePublishNowLive(post)}
+                                  className="px-2.5 py-1 text-[11px] font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-md whitespace-nowrap"
+                                >
+                                  {publishingPostId === post.id
+                                    ? "..."
+                                    : lang === "vi"
+                                      ? "Đăng ngay"
+                                      : "Publish"}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {filteredPosts.map((post) => (
+                    <div key={post.id} className="p-5 hover:bg-slate-50 transition-colors space-y-2.5">
+                      <div className="flex items-start justify-between gap-4">
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-semibold text-slate-900">{post.title}</h3>
+                          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                            <span>{post.targetPage}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono tabular-nums">{post.scheduledAt}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono tabular-nums">
+                              ~{post.estimatedReach.toLocaleString("vi-VN")} reach
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {post.status !== "published" && (
+                            <button
+                              type="button"
+                              disabled={publishingPostId === post.id}
+                              onClick={() => void handlePublishNowLive(post)}
+                              title={lang === "vi" ? "Đăng ngay (Đẩy Facebook/Webhook)" : "Publish now"}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-60 rounded-md"
+                            >
+                              {publishingPostId === post.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                              )}
+                              <span>{lang === "vi" ? "Đăng ngay" : "Publish"}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onDeletePost(post.id)}
+                            aria-label="Delete scheduled post"
+                            className="p-1.5 text-slate-400 hover:text-red-600 rounded-md"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
+                        {post.content}
+                      </p>
+                      {post.crossSharePages.length > 0 && (
+                        <div className="flex items-center gap-1.5 text-xs text-blue-700">
+                          <Share2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {lang === "vi" ? "Kéo view chéo tới:" : "Cross-sharing to:"}{" "}
+                            {post.crossSharePages.join(", ")}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -862,6 +1334,162 @@ export function SchedulerView({
             )}
           </div>
         </div>
+      )}
+
+      {/* TAB 2.2: Evergreen Auto-Recycle Queue (Rewrite & Reschedule Top Winners) */}
+      {activeTab === "evergreen" && (
+        <div className="space-y-5">
+          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 inline-flex items-center gap-2">
+                <Repeat className="w-4 h-4 text-emerald-600" />
+                <span>
+                  {lang === "vi"
+                    ? "Tự Động Tái Chế Nội Dung Thắng Lớn (Evergreen Auto-Recycle)"
+                    : "Evergreen Auto-Recycle — Rewrite & Reschedule Top Winners"}
+                </span>
+              </h2>
+              <p className="text-xs text-slate-500 mt-1">
+                {lang === "vi"
+                  ? "Tự lọc ra các bài có lượt tiếp cận & kéo chéo cao nhất, đổi mở bài sang góc nhìn mới, gắn UTM vòng 2 và xếp lịch lặp lại sau 7–30 ngày."
+                  : "Surfaces your highest-reach posts, rewrites the hook from a fresh angle, updates UTM tags, and reschedules 7–30 days ahead."}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <select
+                value={recycleOffsetDays}
+                onChange={(e) => setRecycleOffsetDays(Number(e.target.value))}
+                className="min-h-[40px] px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg"
+              >
+                <option value={7}>{lang === "vi" ? "Lên lịch sau +7 ngày" : "+7 days ahead"}</option>
+                <option value={14}>{lang === "vi" ? "Lên lịch sau +14 ngày" : "+14 days ahead"}</option>
+                <option value={30}>{lang === "vi" ? "Lên lịch sau +30 ngày" : "+30 days ahead"}</option>
+              </select>
+              <button
+                type="button"
+                onClick={handleRecycleAllWinners}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg whitespace-nowrap"
+              >
+                <Repeat className="w-3.5 h-3.5" />
+                <span>
+                  {lang === "vi" ? "Tái chế tất cả Top bài thắng" : "Auto-Recycle All Winners"}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {recycleNotice && (
+            <div className="p-3.5 text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between gap-3">
+              <span>{recycleNotice}</span>
+              <button
+                type="button"
+                onClick={() => setActiveTab("schedule")}
+                className="font-semibold text-emerald-700 hover:underline shrink-0"
+              >
+                {lang === "vi" ? "Xem trong Lịch đăng →" : "Open Schedule →"}
+              </button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {evergreenCandidates.map((cand, index) => {
+              const selectedAngle = angleByPostId[cand.post.id] || cand.recommendedAngle;
+              const done = Boolean(recycledIds[cand.post.id]);
+              return (
+                <div
+                  key={cand.post.id}
+                  className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-4"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-mono font-bold text-emerald-700">
+                        TOP #{index + 1} · {cand.post.targetPage}
+                      </span>
+                      <span className="font-mono tabular-nums text-slate-500">
+                        {lang === "vi" ? cand.reasonVi : cand.reasonEn}
+                      </span>
+                    </div>
+                    <h3 className="text-sm font-bold text-slate-900 leading-snug">
+                      {cand.post.title}
+                    </h3>
+                    <p className="text-xs text-slate-600 line-clamp-3 leading-relaxed">
+                      {cand.post.content}
+                    </p>
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+                    <select
+                      value={selectedAngle}
+                      onChange={(e) =>
+                        setAngleByPostId((prev) => ({
+                          ...prev,
+                          [cand.post.id]: e.target.value as RecycleAngle,
+                        }))
+                      }
+                      className="min-h-[36px] flex-1 min-w-[170px] px-2.5 py-1 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                    >
+                      <option value="owner_insight">
+                        {lang === "vi"
+                          ? "Đổi góc: Góc nhìn thực chiến"
+                          : "Angle: Practical Owner Take"}
+                      </option>
+                      <option value="behind_scenes">
+                        {lang === "vi"
+                          ? "Đổi góc: Hậu trường xưởng rang"
+                          : "Angle: Behind-the-Scenes"}
+                      </option>
+                      <option value="community_debate">
+                        {lang === "vi"
+                          ? "Đổi góc: Hỏi thật cộng đồng"
+                          : "Angle: Community Poll"}
+                      </option>
+                    </select>
+
+                    <button
+                      type="button"
+                      disabled={done}
+                      onClick={() => handleRecycleSingle(cand.post, cand.recommendedAngle)}
+                      className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-emerald-600 rounded-lg whitespace-nowrap"
+                    >
+                      {done ? <Check className="w-3.5 h-3.5" /> : <Repeat className="w-3.5 h-3.5" />}
+                      <span>
+                        {done
+                          ? lang === "vi"
+                            ? "Đã xếp lịch mới"
+                            : "Recycled"
+                          : lang === "vi"
+                            ? `Tái chế (+${recycleOffsetDays} ngày)`
+                            : `Recycle (+${recycleOffsetDays}d)`}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2.1: A/B Headline Testing Lab & Golden-Hour Conversion Tracker */}
+      {activeTab === "ab-lab" && (
+        <AbHeadlineLabTab
+          lang={lang}
+          fanpages={fanpages}
+          persona={persona}
+          websiteUrl={batchWebsite}
+          onAddPost={onAddPost}
+        />
+      )}
+
+      {/* TAB 2.2: Seasonal Campaign Blueprints (7 Vietnam Peak Seasons) */}
+      {activeTab === "seasonal" && (
+        <SeasonalCampaignsTab
+          lang={lang}
+          fanpages={fanpages}
+          persona={persona}
+          websiteUrl={batchWebsite}
+          onAddPost={onAddPost}
+        />
       )}
     </div>
   );

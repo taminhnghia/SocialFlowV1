@@ -23,6 +23,7 @@ import type {
 import { aiPost } from "../utils/aiClient";
 import { exportPerformanceExcel, exportPerformancePdf } from "../utils/exportReports";
 import { GoogleSheetsSyncModal } from "./GoogleSheetsSyncModal";
+import { RoiProfitSection } from "./RoiProfitSection";
 
 interface AnalyticsViewProps {
   lang: Language;
@@ -153,6 +154,9 @@ export function AnalyticsView({ lang, fanpages, posts, contacts }: AnalyticsView
           onClose={() => setSheetsModalOpen(false)}
         />
       )}
+
+      {/* Interactive ROI & Ad-Spend Saved Financial Calculator */}
+      <RoiProfitSection lang={lang} fanpages={fanpages} contacts={contacts} />
 
       {/* Charts Grid */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">

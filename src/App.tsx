@@ -29,6 +29,7 @@ import {
   Menu,
   MoreHorizontal,
   Plus,
+  Search,
   ShieldCheck,
   Sparkles,
   UserCog,
@@ -40,12 +41,14 @@ import { AdminCmsView } from "./components/AdminCmsView";
 import { AiStudioView } from "./components/AiStudioView";
 import { AnalyticsView } from "./components/AnalyticsView";
 import { AutomationView } from "./components/AutomationView";
+import { CommandPaletteModal } from "./components/CommandPaletteModal";
 import { NetworkCrmView } from "./components/NetworkCrmView";
 import { OfflineIndicator } from "./components/OfflineIndicator";
 import { OverviewView } from "./components/OverviewView";
 import { PWAInstallButton } from "./components/PWAInstallButton";
 import { SchedulerView } from "./components/SchedulerView";
 import { SecurityCloudView } from "./components/SecurityCloudView";
+import { SelfOrderPortalView } from "./components/SelfOrderPortalView";
 import { SupportChatWidget } from "./components/SupportChatWidget";
 import {
   INITIAL_ALERTS,
@@ -61,6 +64,7 @@ import {
   INITIAL_TREND_RADAR,
   STUDIO_ASSETS,
 } from "./data/seedData";
+import { createRoarCoffeePreset } from "./data/roarCoffeePreset";
 import {
   auth,
   clearGoogleAccessToken,
@@ -116,6 +120,30 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [launchTopic, setLaunchTopic] = useState("");
+  const [studioInitialTab, setStudioInitialTab] = useState<string | undefined>(undefined);
+  const [schedulerInitialTab, setSchedulerInitialTab] = useState<string | undefined>(undefined);
+  const [crmInitialTab, setCrmInitialTab] = useState<string | undefined>(undefined);
+  const [automationInitialTab, setAutomationInitialTab] = useState<string | undefined>(undefined);
+  const [workspaceVersion, setWorkspaceVersion] = useState(0);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [portalState, setPortalState] = useState<{
+    open: boolean;
+    sku?: string;
+    refCode?: string;
+    lot?: string;
+  }>(() => {
+    if (typeof window === "undefined") return { open: false };
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("order") === "1") {
+      return {
+        open: true,
+        sku: params.get("sku") || undefined,
+        refCode: params.get("ref") || undefined,
+        lot: params.get("lot") || undefined,
+      };
+    }
+    return { open: false };
+  });
 
   // Auth & Cloud Sync State
   const [user, setUser] = useState<User | null>(null);
@@ -301,6 +329,18 @@ export default function App() {
 
   useEffect(() => {
     return subscribeAiEngineMode(setAiEngine);
+  }, []);
+
+  // Global Ctrl+K / Cmd+K Command Palette Shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
   const handleToggleAiEngine = () => {
@@ -816,25 +856,225 @@ export default function App() {
     });
   };
 
-  const navItems: { id: NavSection; label: string; icon: React.ElementType }[] = [
-    { id: "overview", label: t.nav.overview, icon: LayoutDashboard },
-    { id: "automation", label: t.nav.automation, icon: Zap },
-    { id: "ai-studio", label: t.nav["ai-studio"], icon: Sparkles },
-    { id: "scheduler", label: t.nav.scheduler, icon: CalendarClock },
-    { id: "network-crm", label: t.nav["network-crm"], icon: Users },
-    { id: "analytics", label: t.nav.analytics, icon: BarChart3 },
-    { id: "security-cloud", label: t.nav["security-cloud"], icon: ShieldCheck },
-    { id: "admin-cms", label: t.nav["admin-cms"], icon: UserCog },
+  const handleApplyRoarPreset = () => {
+    const preset = createRoarCoffeePreset(ownerId);
+    setPersona(preset.persona);
+    setFanpages(preset.fanpages);
+    setPosts(preset.posts);
+    setContacts(preset.contacts);
+    setScenarios(preset.scenarios);
+    pushSystemAlert(
+      lang === "vi" ? "Đã nạp bộ mẫu ROAR COFFEE®" : "ROAR COFFEE® Workspace Loaded",
+      lang === "vi"
+        ? "Đã cài đặt sẵn 5 kênh (B2C + B2B HORECA), 4 bài mẫu, 5 khách hàng tiềm năng và 2 kịch bản tự chạy cho roarcoffee.vn."
+        : "Configured 5 channels, 4 posts, 5 CRM leads, and 2 auto-scenarios for roarcoffee.vn.",
+      "success",
+    );
+  };
+
+  const handleExportWorkspaceJson = () => {
+    const readSafeJson = (key: string) => {
+      try {
+        const raw = localStorage.getItem(key);
+        return raw ? JSON.parse(raw) : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+
+    const payload = {
+      app: "SocialFlow",
+      schemaVersion: 2,
+      exportedAt: new Date().toISOString(),
+      persona,
+      fanpages,
+      posts,
+      contacts,
+      scenarios,
+      antiBan,
+      // Full sales & integration workspace modules (never exports RAM-only secret tokens)
+      productCatalog: readSafeJson("socialflow_product_catalog_v1"),
+      b2bKanban: readSafeJson("socialflow_b2b_kanban_v1"),
+      quickReplyMacros: readSafeJson("socialflow_quick_reply_macros_v1"),
+      orders: readSafeJson("socialflow_orders_v1"),
+      autonomousRules: readSafeJson("socialflow_auto_rules_v1"),
+      bankVietQr: readSafeJson("socialflow_bank_vietqr_v1"),
+      affiliates: readSafeJson("socialflow_affiliates_v1"),
+      hotAlertSettings: readSafeJson("socialflow_hot_alert_cfg_v1"),
+      autoPublishConfig: readSafeJson("socialflow_autopublish_cfg_v1"),
+      socialGrowthCfg: readSafeJson("socialflow_social_growth_cfg_v1"),
+      postDeliveryCare: readSafeJson("socialflow_post_care_v1"),
+      recurringSubscriptions: readSafeJson("socialflow_recurring_subs_v1"),
+      rawMaterialsBom: readSafeJson("socialflow_raw_materials_v1"),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `socialflow-full-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportWorkspaceJson = (rawJson: string): boolean => {
+    try {
+      const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      if (parsed.app !== "SocialFlow") return false;
+      if (parsed.persona && typeof parsed.persona === "object") {
+        setPersona(parsed.persona as PersonaProfile);
+      }
+      if (Array.isArray(parsed.fanpages)) setFanpages(parsed.fanpages as FanpageAccount[]);
+      if (Array.isArray(parsed.posts)) setPosts(parsed.posts as ScheduledPost[]);
+      if (Array.isArray(parsed.contacts)) setContacts(parsed.contacts as ContactLead[]);
+      if (Array.isArray(parsed.scenarios)) setScenarios(parsed.scenarios as AutomationScenario[]);
+      if (parsed.antiBan && typeof parsed.antiBan === "object") {
+        setAntiBan(parsed.antiBan as AntiBanConfig);
+      }
+      // Restore extended sales, catalog, Kanban, macros & non-secret integration settings
+      const writeSafeJson = (key: string, val: unknown) => {
+        if (val !== undefined) {
+          try {
+            localStorage.setItem(key, JSON.stringify(val));
+          } catch {
+            // ignore storage errors
+          }
+        }
+      };
+      if (Array.isArray(parsed.productCatalog)) {
+        writeSafeJson("socialflow_product_catalog_v1", parsed.productCatalog);
+      }
+      if (Array.isArray(parsed.b2bKanban)) {
+        writeSafeJson("socialflow_b2b_kanban_v1", parsed.b2bKanban);
+      }
+      if (Array.isArray(parsed.quickReplyMacros)) {
+        writeSafeJson("socialflow_quick_reply_macros_v1", parsed.quickReplyMacros);
+      }
+      if (Array.isArray(parsed.orders)) {
+        writeSafeJson("socialflow_orders_v1", parsed.orders);
+      }
+      if (parsed.autonomousRules && typeof parsed.autonomousRules === "object") {
+        writeSafeJson("socialflow_auto_rules_v1", parsed.autonomousRules);
+      }
+      if (parsed.bankVietQr && typeof parsed.bankVietQr === "object") {
+        writeSafeJson("socialflow_bank_vietqr_v1", parsed.bankVietQr);
+      }
+      if (Array.isArray(parsed.affiliates)) {
+        writeSafeJson("socialflow_affiliates_v1", parsed.affiliates);
+      }
+      if (parsed.hotAlertSettings && typeof parsed.hotAlertSettings === "object") {
+        writeSafeJson("socialflow_hot_alert_cfg_v1", parsed.hotAlertSettings);
+      }
+      if (parsed.autoPublishConfig && typeof parsed.autoPublishConfig === "object") {
+        writeSafeJson("socialflow_autopublish_cfg_v1", parsed.autoPublishConfig);
+      }
+      if (parsed.socialGrowthCfg && typeof parsed.socialGrowthCfg === "object") {
+        writeSafeJson("socialflow_social_growth_cfg_v1", parsed.socialGrowthCfg);
+      }
+      if (Array.isArray(parsed.postDeliveryCare)) {
+        writeSafeJson("socialflow_post_care_v1", parsed.postDeliveryCare);
+      }
+      if (Array.isArray(parsed.recurringSubscriptions)) {
+        writeSafeJson("socialflow_recurring_subs_v1", parsed.recurringSubscriptions);
+      }
+      if (Array.isArray(parsed.rawMaterialsBom)) {
+        writeSafeJson("socialflow_raw_materials_v1", parsed.rawMaterialsBom);
+      }
+      setWorkspaceVersion((v) => v + 1);
+      pushSystemAlert(
+        lang === "vi" ? "Khôi phục toàn bộ Workspace thành công" : "Full Workspace Restored",
+        lang === "vi"
+          ? "Đã khôi phục Fanpage, Lịch đăng, CRM, Kho Giá SKU, Sổ Đơn VietQR, CTV & Hoa Hồng, Pipeline Sỉ Kanban và cấu hình tích hợp."
+          : "Restored pages, schedules, CRM, Product Catalog, VietQR Orders, Affiliates, B2B Kanban, and integration settings.",
+        "success",
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const openSelfOrderPortal = (params?: { sku?: string; refCode?: string; lot?: string }) => {
+    setPortalState({
+      open: true,
+      sku: params?.sku,
+      refCode: params?.refCode,
+      lot: params?.lot,
+    });
+  };
+
+  const exitSelfOrderPortal = () => {
+    setPortalState({ open: false });
+    setWorkspaceVersion((v) => v + 1);
+    if (typeof window !== "undefined" && window.location.search.includes("order=1")) {
+      const cleanUrl = `${window.location.origin}${window.location.pathname}`;
+      window.history.replaceState({}, "", cleanUrl);
+    }
+  };
+
+  const handleDeepJump = (section: NavSection, subTab?: string) => {
+    if (section === "ai-studio") setStudioInitialTab(subTab);
+    if (section === "scheduler") setSchedulerInitialTab(subTab);
+    if (section === "network-crm") setCrmInitialTab(subTab);
+    if (section === "automation") setAutomationInitialTab(subTab);
+    setActiveNav(section);
+  };
+
+  const navGroups: {
+    groupLabel: string;
+    items: { id: NavSection; label: string; icon: React.ElementType }[];
+  }[] = [
+    {
+      groupLabel: lang === "vi" ? "Điều hành" : "Command",
+      items: [
+        { id: "overview", label: t.nav.overview, icon: LayoutDashboard },
+        { id: "automation", label: t.nav.automation, icon: Zap },
+      ],
+    },
+    {
+      groupLabel: lang === "vi" ? "Sáng tạo & Đăng bài" : "Create & Publish",
+      items: [
+        { id: "ai-studio", label: t.nav["ai-studio"], icon: Sparkles },
+        { id: "scheduler", label: t.nav.scheduler, icon: CalendarClock },
+      ],
+    },
+    {
+      groupLabel: lang === "vi" ? "Bán hàng & Hệ thống" : "Sales & System",
+      items: [
+        { id: "network-crm", label: t.nav["network-crm"], icon: Users },
+        { id: "analytics", label: t.nav.analytics, icon: BarChart3 },
+        { id: "security-cloud", label: t.nav["security-cloud"], icon: ShieldCheck },
+        { id: "admin-cms", label: t.nav["admin-cms"], icon: UserCog },
+      ],
+    },
   ];
 
   const mobilePrimaryTabs: { id: NavSection; shortLabel: string; icon: React.ElementType }[] = [
     { id: "overview", shortLabel: lang === "vi" ? "Tổng quan" : "Home", icon: LayoutDashboard },
-    { id: "automation", shortLabel: lang === "vi" ? "Kịch bản" : "Auto", icon: Zap },
-    { id: "ai-studio", shortLabel: "AI Studio", icon: Sparkles },
     { id: "scheduler", shortLabel: lang === "vi" ? "Lịch đăng" : "Schedule", icon: CalendarClock },
+    { id: "network-crm", shortLabel: lang === "vi" ? "CRM & Sỉ" : "CRM", icon: Users },
+    { id: "ai-studio", shortLabel: lang === "vi" ? "Studio" : "Studio", icon: Sparkles },
   ];
 
   const unreadAlertsCount = alerts.filter((a) => !a.read).length;
+
+  if (portalState.open) {
+    return (
+      <SelfOrderPortalView
+        lang={lang}
+        initialSku={portalState.sku}
+        initialRefCode={portalState.refCode}
+        initialLotCode={portalState.lot}
+        onExitPortal={exitSelfOrderPortal}
+        onOrderCreated={(order) => {
+          pushSystemAlert(
+            lang === "vi" ? "Đơn mới từ Cổng Tự Đặt QR!" : "New Self-Order Portal Order!",
+            `${order.orderCode} · ${order.customerName} (${order.qty}× ${order.sku})`,
+            "success",
+          );
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
@@ -850,26 +1090,35 @@ export default function App() {
           </button>
         </div>
 
-        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeNav === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveNav(item.id)}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
-                  active
-                    ? "bg-blue-50 text-blue-700"
-                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                }`}
-              >
-                <Icon className={`w-4 h-4 shrink-0 ${active ? "text-blue-600" : "text-slate-400"}`} />
-                <span className="truncate">{item.label}</span>
-              </button>
-            );
-          })}
+        <nav className="flex-1 px-3 py-4 space-y-4 overflow-y-auto">
+          {navGroups.map((group) => (
+            <div key={group.groupLabel} className="space-y-1">
+              <div className="px-3 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                {group.groupLabel}
+              </div>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = activeNav === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveNav(item.id)}
+                    className={`w-full flex items-center gap-3 px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+                      active
+                        ? "bg-blue-50 text-blue-700"
+                        : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                    }`}
+                  >
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${active ? "text-blue-600" : "text-slate-400"}`}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
         {/* Sidebar Footer: PWA Install, Engine Mode, Account, Language & Offline Switch */}
@@ -984,27 +1233,34 @@ export default function App() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const active = activeNav === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveNav(item.id);
-                      setMobileMenuOpen(false);
-                    }}
-                    className={`w-full min-h-[48px] flex items-center gap-3.5 px-4 text-sm font-medium rounded-2xl active:scale-[0.99] transition-colors ${
-                      active ? "bg-blue-50 text-blue-700" : "text-slate-700 hover:bg-slate-100"
-                    }`}
-                  >
-                    <Icon className="w-5 h-5 shrink-0" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
+            <nav className="flex-1 p-3 space-y-3 overflow-y-auto">
+              {navGroups.map((group) => (
+                <div key={group.groupLabel} className="space-y-1">
+                  <div className="px-4 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    {group.groupLabel}
+                  </div>
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeNav === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveNav(item.id);
+                          setMobileMenuOpen(false);
+                        }}
+                        className={`w-full min-h-[46px] flex items-center gap-3.5 px-4 text-sm font-medium rounded-2xl active:scale-[0.99] transition-colors ${
+                          active ? "bg-blue-50 text-blue-700" : "text-slate-700 hover:bg-slate-100"
+                        }`}
+                      >
+                        <Icon className="w-5 h-5 shrink-0" />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
             </nav>
             <div className="p-4 border-t border-slate-200 grid grid-cols-2 gap-2.5 bg-slate-50 rounded-b-none">
               <div className="col-span-2">
@@ -1105,6 +1361,20 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setCmdOpen(true)}
+              aria-label={lang === "vi" ? "Tìm nhanh (Ctrl+K)" : "Quick Search (Ctrl+K)"}
+              className="min-h-[36px] inline-flex items-center gap-2 px-2.5 sm:px-3 text-xs text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/80 border border-slate-200 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Search className="w-3.5 h-3.5 text-slate-500" />
+              <span className="hidden md:inline">
+                {lang === "vi" ? "Tìm nhanh..." : "Quick search..."}
+              </span>
+              <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-mono font-semibold text-slate-500 bg-white border border-slate-200 rounded">
+                Ctrl+K
+              </kbd>
+            </button>
             <PWAInstallButton lang={lang} compact />
             {/* Push Alerts Drawer Trigger */}
             <div className="relative">
@@ -1181,27 +1451,35 @@ export default function App() {
               lang={lang}
               fanpages={fanpages}
               posts={posts}
+              contacts={contacts}
+              activePersonaName={persona.name}
               activeScenariosCount={scenarios.filter((s) => s.enabled).length}
               autoPilotEnabled={autoPilotEnabled}
               nextAutoTickSeconds={nextAutoTickSeconds}
               onQuickLaunchTopic={(topic) => {
                 setLaunchTopic(topic);
-                setActiveNav("ai-studio");
+                handleDeepJump("ai-studio", "trend");
               }}
-              onNavigateScheduler={() => setActiveNav("scheduler")}
-              onNavigateAutomation={() => setActiveNav("automation")}
+              onNavigateScheduler={() => handleDeepJump("scheduler", "schedule")}
+              onNavigateAutomation={() => handleDeepJump("automation")}
+              onDeepJump={handleDeepJump}
+              onApplyRoarPreset={handleApplyRoarPreset}
             />
           )}
 
           {activeNav === "automation" && (
             <AutomationView
+              key={`auto-${workspaceVersion}`}
               lang={lang}
+              initialTab={automationInitialTab}
               scenarios={scenarios}
               executionLogs={executionLogs}
               trendRadar={INITIAL_TREND_RADAR}
               fanpages={fanpages}
               posts={posts}
+              contacts={contacts}
               persona={persona}
+              ownerId={ownerId}
               autoPilotEnabled={autoPilotEnabled}
               nextAutoTickSeconds={nextAutoTickSeconds}
               runningScenarioId={runningScenarioId}
@@ -1210,13 +1488,18 @@ export default function App() {
               onRunScenarioNow={handleRunScenarioNow}
               onAddScenarioWithPosts={handleAddScenarioWithPosts}
               onScheduleSinglePost={handleAddPost}
+              onUpdatePostStatus={handleUpdatePostStatus}
+              onImportContacts={handleImportContacts}
+              onUpdateContact={handleUpdateContact}
             />
           )}
 
           {activeNav === "ai-studio" && (
             <AiStudioView
+              key={`studio-${workspaceVersion}`}
               lang={lang}
               initialTopic={launchTopic}
+              initialTab={studioInitialTab}
               persona={persona}
               fanpages={fanpages}
               onUpdatePersona={setPersona}
@@ -1226,7 +1509,9 @@ export default function App() {
 
           {activeNav === "scheduler" && (
             <SchedulerView
+              key={`sched-${workspaceVersion}`}
               lang={lang}
+              initialTab={schedulerInitialTab}
               fanpages={fanpages}
               posts={posts}
               persona={persona}
@@ -1240,7 +1525,9 @@ export default function App() {
 
           {activeNav === "network-crm" && (
             <NetworkCrmView
+              key={`crm-${workspaceVersion}`}
               lang={lang}
+              initialTab={crmInitialTab}
               contacts={contacts}
               fanpages={fanpages}
               posts={posts}
@@ -1249,6 +1536,7 @@ export default function App() {
               ownerId={ownerId}
               onImportContacts={handleImportContacts}
               onUpdateContact={handleUpdateContact}
+              onOpenSelfOrderPortal={openSelfOrderPortal}
             />
           )}
 
@@ -1278,6 +1566,8 @@ export default function App() {
               }}
               onToggleOfflineMode={setOfflineMode}
               onCreateBackup={handleCreateBackup}
+              onExportWorkspaceJson={handleExportWorkspaceJson}
+              onImportWorkspaceJson={handleImportWorkspaceJson}
             />
           )}
 
@@ -1326,7 +1616,7 @@ export default function App() {
           type="button"
           onClick={() => setMobileMenuOpen(true)}
           className={`min-h-[44px] h-full flex flex-col items-center justify-center gap-0.5 transition-colors ${
-            ["network-crm", "analytics", "security-cloud", "admin-cms"].includes(activeNav)
+            ["automation", "analytics", "security-cloud", "admin-cms"].includes(activeNav)
               ? "text-blue-600"
               : "text-slate-500"
           }`}
@@ -1338,6 +1628,16 @@ export default function App() {
         </button>
       </nav>
 
+      <CommandPaletteModal
+        open={cmdOpen}
+        lang={lang}
+        contacts={contacts}
+        fanpages={fanpages}
+        posts={posts}
+        onClose={() => setCmdOpen(false)}
+        onJump={handleDeepJump}
+        onOpenSelfOrderPortal={openSelfOrderPortal}
+      />
       <OfflineIndicator lang={lang} />
       <SupportChatWidget lang={lang} personaName={persona.name} />
     </div>

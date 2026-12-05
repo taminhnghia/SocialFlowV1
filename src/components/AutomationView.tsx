@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   CheckCircle2,
   Clock,
@@ -21,6 +21,7 @@ import type {
   AbHookResult,
   AutomationScenario,
   CompetitorRadarResult,
+  ContactLead,
   ExecutionLogEntry,
   FanpageAccount,
   Language,
@@ -31,15 +32,20 @@ import type {
   TrendRadarItem,
 } from "../types/app";
 import { aiPost } from "../utils/aiClient";
+import { AutonomousOpsTab } from "./AutonomousOpsTab";
+import { SocialGrowthAutopilotTab } from "./SocialGrowthAutopilotTab";
 
 interface AutomationViewProps {
   lang: Language;
+  initialTab?: string;
   scenarios: AutomationScenario[];
   executionLogs: ExecutionLogEntry[];
   trendRadar: TrendRadarItem[];
   fanpages: FanpageAccount[];
   posts: ScheduledPost[];
+  contacts: ContactLead[];
   persona: PersonaProfile;
+  ownerId: string;
   autoPilotEnabled: boolean;
   nextAutoTickSeconds: number;
   runningScenarioId: string | null;
@@ -51,6 +57,9 @@ interface AutomationViewProps {
     newPosts: Omit<ScheduledPost, "id" | "ownerId">[],
   ) => void;
   onScheduleSinglePost: (post: Omit<ScheduledPost, "id" | "ownerId">) => void;
+  onUpdatePostStatus: (id: string, status: ScheduledPost["status"]) => void;
+  onImportContacts: (newContacts: ContactLead[]) => void;
+  onUpdateContact?: (id: string, patch: Partial<ContactLead>) => void;
 }
 
 function normalizePlatform(raw: string): SocialPlatform {
@@ -62,14 +71,19 @@ function normalizePlatform(raw: string): SocialPlatform {
   return "facebook";
 }
 
+const VALID_AUTO_TABS = ["growth", "autonomous", "scenarios", "pro-lab", "logs"] as const;
+
 export function AutomationView({
   lang,
+  initialTab,
   scenarios,
   executionLogs,
   trendRadar,
   fanpages,
   posts,
+  contacts,
   persona,
+  ownerId,
   autoPilotEnabled,
   nextAutoTickSeconds,
   runningScenarioId,
@@ -78,8 +92,21 @@ export function AutomationView({
   onRunScenarioNow,
   onAddScenarioWithPosts,
   onScheduleSinglePost,
+  onUpdatePostStatus,
+  onImportContacts,
+  onUpdateContact,
 }: AutomationViewProps) {
-  const [activeTab, setActiveTab] = useState<"scenarios" | "pro-lab" | "logs">("scenarios");
+  const [activeTab, setActiveTab] = useState<(typeof VALID_AUTO_TABS)[number]>(() =>
+    initialTab && (VALID_AUTO_TABS as readonly string[]).includes(initialTab)
+      ? (initialTab as (typeof VALID_AUTO_TABS)[number])
+      : "growth",
+  );
+
+  useEffect(() => {
+    if (initialTab && (VALID_AUTO_TABS as readonly string[]).includes(initialTab)) {
+      setActiveTab(initialTab as (typeof VALID_AUTO_TABS)[number]);
+    }
+  }, [initialTab]);
   const [expandedId, setExpandedId] = useState<string>(scenarios[0]?.id || "");
 
   // AI Auto-Scenario Builder state
@@ -452,8 +479,16 @@ export function AutomationView({
       </div>
 
       {/* Touch-Friendly Segmented Tabs (min-h-[44px]) */}
-      <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-2xl">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-1 p-1 bg-slate-100 rounded-2xl">
         {[
+          {
+            id: "growth",
+            label: lang === "vi" ? "Tăng Trưởng MXH & Khách" : "Social & Lead Growth",
+          },
+          {
+            id: "autonomous",
+            label: lang === "vi" ? "Cron, Bank & Ship 24/7" : "24/7 Cron, Bank & Ship",
+          },
           {
             id: "scenarios",
             label: lang === "vi" ? `Kịch bản (${scenarios.length})` : `Scenarios (${scenarios.length})`,
@@ -471,7 +506,7 @@ export function AutomationView({
             key={tab.id}
             type="button"
             onClick={() => setActiveTab(tab.id as typeof activeTab)}
-            className={`min-h-[44px] px-2 sm:px-4 text-xs sm:text-sm font-medium rounded-xl transition-colors whitespace-nowrap truncate ${
+            className={`min-h-[44px] px-2 sm:px-3 text-xs sm:text-sm font-medium rounded-xl transition-colors whitespace-nowrap truncate ${
               activeTab === tab.id
                 ? "bg-white text-slate-900 shadow-xs"
                 : "text-slate-600 hover:text-slate-900"
@@ -481,6 +516,36 @@ export function AutomationView({
           </button>
         ))}
       </div>
+
+      {/* TAB 00: Autonomous Social Media Growth, Customer Acquisition, 24/7 Daily Clock & +3d Care */}
+      {activeTab === "growth" && (
+        <SocialGrowthAutopilotTab
+          lang={lang}
+          fanpages={fanpages}
+          posts={posts}
+          contacts={contacts}
+          persona={persona}
+          ownerId={ownerId}
+          onScheduleSinglePost={onScheduleSinglePost}
+          onImportContacts={onImportContacts}
+          onUpdateContact={onUpdateContact || (() => {})}
+        />
+      )}
+
+      {/* TAB 0: 24/7 Autonomous Ops (Backend Cron, Inbound/Bank/Shipping Webhooks, IF-THEN Rules, Morning CEO Digest) */}
+      {activeTab === "autonomous" && (
+        <AutonomousOpsTab
+          lang={lang}
+          posts={posts}
+          fanpages={fanpages}
+          contacts={contacts}
+          persona={persona}
+          ownerId={ownerId}
+          onScheduleSinglePost={onScheduleSinglePost}
+          onUpdatePostStatus={onUpdatePostStatus}
+          onImportContacts={onImportContacts}
+        />
+      )}
 
       {/* TAB 1: Automated Scenarios & AI Auto-Schedule Builder */}
       {activeTab === "scenarios" && (

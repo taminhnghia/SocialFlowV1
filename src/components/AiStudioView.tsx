@@ -8,6 +8,8 @@ import {
   Film,
   Image as ImageIcon,
   Loader2,
+  Palette,
+  Radio,
   Square,
   TrendingUp,
   UserCheck,
@@ -24,10 +26,13 @@ import type {
   ScheduledPost,
   SocialPlatform,
 } from "../types/app";
+import { BrandCardDesignerTab } from "./BrandCardDesignerTab";
+import { LivestreamTeleprompterTab } from "./LivestreamTeleprompterTab";
 
 interface AiStudioViewProps {
   lang: Language;
   initialTopic: string;
+  initialTab?: string;
   persona: PersonaProfile;
   fanpages: FanpageAccount[];
   onUpdatePersona: (persona: PersonaProfile) => void;
@@ -54,6 +59,7 @@ function mapPlatform(raw: string): SocialPlatform {
 export function AiStudioView({
   lang,
   initialTopic,
+  initialTab,
   persona,
   fanpages,
   onUpdatePersona,
@@ -79,7 +85,12 @@ export function AiStudioView({
   ]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<"trend" | "posts" | "video" | "series">("trend");
+  const validTabs = ["trend", "posts", "video", "series", "brand-card", "teleprompter"] as const;
+  const [activeTab, setActiveTab] = useState<(typeof validTabs)[number]>(() =>
+    initialTab && (validTabs as readonly string[]).includes(initialTab)
+      ? (initialTab as (typeof validTabs)[number])
+      : "trend",
+  );
   const [result, setResult] = useState<AiCampaignResult | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [scheduledKeys, setScheduledKeys] = useState<Record<string, boolean>>({});
@@ -88,6 +99,7 @@ export function AiStudioView({
 
   // AI TTS Auto-Dubbing & SRT Export state
   const [ttsVoice, setTtsVoice] = useState<"Kore" | "Puck" | "Charon" | "Fenrir" | "Zephyr">("Kore");
+  const [ttsLangMode, setTtsLangMode] = useState<"auto" | "vi-VN" | "en-US">("auto");
   const [ttsStyle, setTtsStyle] = useState(
     lang === "vi"
       ? "Sôi nổi, truyền cảm, rõ chữ, nhịp điệu giữ chân người xem video ngắn"
@@ -104,6 +116,10 @@ export function AiStudioView({
   const [browserTtsSpeaking, setBrowserTtsSpeaking] = useState(false);
   const [browserTtsNotice, setBrowserTtsNotice] = useState<string | null>(null);
   const [engineMode, setEngineMode] = useState<AiEngineMode>(() => getAiEngineMode());
+  const [renderingVideo, setRenderingVideo] = useState(false);
+  const [videoRenderProgress, setVideoRenderProgress] = useState(0);
+  const [renderedVideoUrl, setRenderedVideoUrl] = useState<string | null>(null);
+  const [videoRenderError, setVideoRenderError] = useState<string | null>(null);
 
   useEffect(() => {
     return subscribeAiEngineMode(setEngineMode);
@@ -123,6 +139,12 @@ export function AiStudioView({
     }
   }, [initialTopic]);
 
+  useEffect(() => {
+    if (initialTab && (validTabs as readonly string[]).includes(initialTab)) {
+      setActiveTab(initialTab as (typeof validTabs)[number]);
+    }
+  }, [initialTab]);
+
   const activeVoiceoverText = result?.shortVideoScript?.scenes?.length
     ? result.shortVideoScript.scenes.map((s) => s.voiceover).join(" ")
     : customVoiceover;
@@ -134,7 +156,55 @@ export function AiStudioView({
     setBrowserTtsSpeaking(false);
   };
 
-  const speakWithBrowserTts = (textToSpeak: string) => {
+  const detectSegmentLang = (segment: string): "vi-VN" | "en-US" => {
+    if (ttsLangMode !== "auto") return ttsLangMode;
+    const hasViDiacritics =
+      /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i.test(segment);
+    if (hasViDiacritics) return "vi-VN";
+    const asciiViKeywords =
+      /\b(xin chao|ca phe|khong|nhung|nguoi|rang moc|bao gia|don hang|viet nam)\b/i.test(segment);
+    if (asciiViKeywords) return "vi-VN";
+    return "en-US";
+  };
+
+  const loadVoicesReady = async (): Promise<SpeechSynthesisVoice[]> => {
+    const existing = window.speechSynthesis.getVoices();
+    if (existing.length > 0) return existing;
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve(window.speechSynthesis.getVoices());
+      };
+      window.speechSynthesis.onvoiceschanged = done;
+      window.setTimeout(done, 450);
+    });
+  };
+
+  const pickStrictVoice = (
+    voices: SpeechSynthesisVoice[],
+    targetLang: "vi-VN" | "en-US",
+  ): SpeechSynthesisVoice | null => {
+    const prefix = targetLang === "vi-VN" ? "vi" : "en";
+    const matching = voices.filter((v) => v.lang.toLowerCase().replace("_", "-").startsWith(prefix));
+    if (matching.length === 0) return null;
+
+    if (targetLang === "vi-VN") {
+      return (
+        matching.find((v) => /google|hoaimy|namminh|linh|an/i.test(v.name)) ||
+        matching.find((v) => v.lang.toLowerCase() === "vi-vn") ||
+        matching[0]
+      );
+    }
+    return (
+      matching.find((v) => /google us|aria|jenny|samantha|natural/i.test(v.name)) ||
+      matching.find((v) => v.lang.toLowerCase() === "en-us") ||
+      matching[0]
+    );
+  };
+
+  const speakWithBrowserTts = async (textToSpeak: string) => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
       setTtsError(
         lang === "vi"
@@ -145,41 +215,66 @@ export function AiStudioView({
     }
 
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(textToSpeak);
-    const targetLang = lang === "en" ? "en-US" : "vi-VN";
-    utterance.lang = targetLang;
+    const voices = await loadVoicesReady();
 
-    // Map selected voice preset to natural pitch & speaking rate
+    // Split by sentence/newline so Vietnamese segments read in vi-VN and English segments read in en-US
+    const rawSegments = textToSpeak
+      .split(/(?<=[.!?。\n]+)\s+|\n+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const segments = rawSegments.length > 0 ? rawSegments : [textToSpeak];
+
     const presetMap: Record<typeof ttsVoice, { rate: number; pitch: number }> = {
-      Kore: { rate: 1.0, pitch: 1.08 },
-      Zephyr: { rate: 1.12, pitch: 1.15 },
-      Puck: { rate: 1.08, pitch: 0.92 },
-      Charon: { rate: 0.94, pitch: 0.82 },
-      Fenrir: { rate: 0.98, pitch: 0.86 },
+      Kore: { rate: 1.0, pitch: 1.05 },
+      Zephyr: { rate: 1.08, pitch: 1.12 },
+      Puck: { rate: 1.05, pitch: 0.94 },
+      Charon: { rate: 0.94, pitch: 0.85 },
+      Fenrir: { rate: 0.98, pitch: 0.88 },
     };
     const preset = presetMap[ttsVoice];
-    utterance.rate = preset.rate;
-    utterance.pitch = preset.pitch;
 
-    const voices = window.speechSynthesis.getVoices();
-    const matchedVoice = voices.find((v) =>
-      v.lang.toLowerCase().startsWith(lang === "en" ? "en" : "vi"),
-    );
-    if (matchedVoice) {
-      utterance.voice = matchedVoice;
-    }
+    const langsUsed = new Set<"vi-VN" | "en-US">();
+    let missingViVoice = false;
 
-    utterance.onstart = () => setBrowserTtsSpeaking(true);
-    utterance.onend = () => setBrowserTtsSpeaking(false);
-    utterance.onerror = () => setBrowserTtsSpeaking(false);
+    const utterances = segments.map((seg) => {
+      const segLang = detectSegmentLang(seg);
+      langsUsed.add(segLang);
+      const u = new SpeechSynthesisUtterance(seg);
+      u.lang = segLang;
+      u.rate = preset.rate;
+      u.pitch = preset.pitch;
+      const strictVoice = pickStrictVoice(voices, segLang);
+      if (strictVoice) {
+        u.voice = strictVoice;
+      } else if (segLang === "vi-VN") {
+        missingViVoice = true;
+      }
+      return u;
+    });
+
+    const lastUtterance = utterances[utterances.length - 1];
+    utterances[0].onstart = () => setBrowserTtsSpeaking(true);
+    lastUtterance.onend = () => setBrowserTtsSpeaking(false);
+    lastUtterance.onerror = () => setBrowserTtsSpeaking(false);
+
+    const langBadge = Array.from(langsUsed)
+      .map((l) => (l === "vi-VN" ? "Tiếng Việt (vi-VN)" : "English (en-US)"))
+      .join(" + ");
 
     setBrowserTtsSpeaking(true);
     setBrowserTtsNotice(
-      lang === "vi"
-        ? `Đang đọc giọng trình duyệt miễn phí (${ttsVoice} · Không cần Gemini). Bạn có thể bấm "Tải phụ đề .SRT" ngay bên trên.`
-        : `Playing free browser voiceover (${ttsVoice} · No Gemini required). You can export .SRT subtitles above.`,
+      missingViVoice
+        ? lang === "vi"
+          ? `Đã gắn chuẩn mã ngôn ngữ ${langBadge}, tuy nhiên thiết bị của bạn chưa cài gói giọng đọc Tiếng Việt offline — hãy dùng Chrome/Edge hoặc chuyển sang Gemini Cloud ở thanh bên trái để đọc giọng Việt chuẩn phòng thu.`
+          : `Tagged ${langBadge}, but no local Vietnamese system voice is installed on this device. Use Chrome/Edge or switch to Gemini Cloud for native studio Vietnamese.`
+        : lang === "vi"
+          ? `Đang đọc đúng giọng theo ngôn ngữ văn bản: ${langBadge} (${ttsVoice}).`
+          : `Speaking with matched native voice(s): ${langBadge} (${ttsVoice}).`,
     );
-    window.speechSynthesis.speak(utterance);
+
+    for (const u of utterances) {
+      window.speechSynthesis.speak(u);
+    }
   };
 
   const handleGenerateTts = async () => {
@@ -189,10 +284,12 @@ export function AiStudioView({
     setTtsError(null);
     setBrowserTtsNotice(null);
     try {
+      const primaryLang = detectSegmentLang(textToSpeak);
       const response = await aiPost("/api/ai/tts-dub", {
         scriptText: textToSpeak,
         voiceName: ttsVoice,
         style: ttsStyle,
+        ttsLanguage: primaryLang,
       });
       const data = await response.json();
       if (!response.ok) {
@@ -200,7 +297,7 @@ export function AiStudioView({
       }
       if (data.mode === "browser_tts") {
         setTtsAudioDataUrl(null);
-        speakWithBrowserTts(textToSpeak);
+        await speakWithBrowserTts(textToSpeak);
         return;
       }
       if (!data.audioBase64) {
@@ -402,6 +499,160 @@ export function AiStudioView({
     link.download = `socialflow-series-slide-${slide.slideNumber}.png`;
     link.href = canvas.toDataURL("image/png");
     link.click();
+  };
+
+  const handleRenderShortVideoWebm = async () => {
+    if (renderingVideo) return;
+    if (typeof window === "undefined" || typeof MediaRecorder === "undefined") {
+      setVideoRenderError(
+        lang === "vi"
+          ? "Trình duyệt hiện tại không hỗ trợ xuất video MediaRecorder. Vui lòng dùng Chrome/Edge."
+          : "This browser does not support MediaRecorder video export.",
+      );
+      return;
+    }
+
+    setRenderingVideo(true);
+    setVideoRenderError(null);
+    setVideoRenderProgress(0);
+    if (renderedVideoUrl) {
+      URL.revokeObjectURL(renderedVideoUrl);
+      setRenderedVideoUrl(null);
+    }
+
+    try {
+      const slides = seriesToRender.slice(0, 4);
+      // Preload all 4 images first
+      const loadedImgs = await Promise.all(
+        slides.map(
+          (_, idx) =>
+            new Promise<HTMLImageElement | null>((resolve) => {
+              const img = new Image();
+              img.crossOrigin = "anonymous";
+              img.src = VISUAL_POOL[idx % VISUAL_POOL.length].src;
+              img.onload = () => resolve(img);
+              img.onerror = () => resolve(null);
+            }),
+        ),
+      );
+
+      const canvas = document.createElement("canvas");
+      canvas.width = 720;
+      canvas.height = 1280;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas 2D unavailable");
+
+      const stream = canvas.captureStream(30);
+      const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+        ? "video/webm;codecs=vp9"
+        : "video/webm";
+      const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 3200000 });
+      const chunks: BlobPart[] = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      const recordingDone = new Promise<Blob>((resolve) => {
+        recorder.onstop = () => resolve(new Blob(chunks, { type: "video/webm" }));
+      });
+
+      recorder.start();
+
+      const fps = 30;
+      const secondsPerSlide = 2.6;
+      const framesPerSlide = Math.round(fps * secondsPerSlide);
+      const totalFrames = framesPerSlide * slides.length;
+
+      const wrapText = (text: string, maxWidth: number): string[] => {
+        const words = text.split(" ");
+        const lines: string[] = [];
+        let current = "";
+        for (const w of words) {
+          const test = current ? `${current} ${w}` : w;
+          if (ctx.measureText(test).width > maxWidth && current) {
+            lines.push(current);
+            current = w;
+          } else {
+            current = test;
+          }
+        }
+        if (current) lines.push(current);
+        return lines;
+      };
+
+      for (let f = 0; f < totalFrames; f += 1) {
+        const slideIdx = Math.min(slides.length - 1, Math.floor(f / framesPerSlide));
+        const localProgress = (f % framesPerSlide) / framesPerSlide;
+        const slide = slides[slideIdx];
+        const img = loadedImgs[slideIdx];
+
+        ctx.fillStyle = "#0F172A";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        if (img && img.naturalWidth > 0) {
+          // Smooth Ken Burns subtle zoom
+          const zoom = 1.02 + localProgress * 0.08;
+          const baseScale = Math.max(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight);
+          const w = img.naturalWidth * baseScale * zoom;
+          const h = img.naturalHeight * baseScale * zoom;
+          ctx.drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+        }
+
+        // Editorial vignette gradient for readable subtitles
+        const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+        grad.addColorStop(0, "rgba(15, 23, 42, 0.45)");
+        grad.addColorStop(0.45, "rgba(15, 23, 42, 0.18)");
+        grad.addColorStop(0.72, "rgba(15, 23, 42, 0.78)");
+        grad.addColorStop(1, "rgba(15, 23, 42, 0.95)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // Top progress bar & brand tag
+        ctx.fillStyle = "rgba(255,255,255,0.22)";
+        ctx.fillRect(48, 52, canvas.width - 96, 6);
+        ctx.fillStyle = "#3B82F6";
+        ctx.fillRect(48, 52, (canvas.width - 96) * ((f + 1) / totalFrames), 6);
+
+        ctx.fillStyle = "#E2E8F0";
+        ctx.font = "600 22px sans-serif";
+        ctx.fillText(`${persona.name}  ·  0${slideIdx + 1}/0${slides.length}`, 48, 102);
+
+        // Slide Headline & Caption
+        ctx.fillStyle = "#FFFFFF";
+        ctx.font = "700 40px sans-serif";
+        const headlineLines = wrapText(slide.headline, canvas.width - 96).slice(0, 3);
+        let y = 890;
+        headlineLines.forEach((line) => {
+          ctx.fillText(line, 48, y);
+          y += 50;
+        });
+
+        ctx.fillStyle = "#CBD5E1";
+        ctx.font = "400 24px sans-serif";
+        const capLines = wrapText(slide.caption, canvas.width - 96).slice(0, 4);
+        y += 14;
+        capLines.forEach((line) => {
+          ctx.fillText(line, 48, y);
+          y += 34;
+        });
+
+        if (f % 6 === 0) {
+          setVideoRenderProgress(Math.round(((f + 1) / totalFrames) * 100));
+        }
+        await new Promise((r) => window.setTimeout(r, 1000 / fps));
+      }
+
+      recorder.stop();
+      const blob = await recordingDone;
+      setRenderedVideoUrl(URL.createObjectURL(blob));
+      setVideoRenderProgress(100);
+    } catch (err) {
+      setVideoRenderError(
+        err instanceof Error ? err.message : "Không thể dựng video ngắn trên trình duyệt.",
+      );
+    } finally {
+      setRenderingVideo(false);
+    }
   };
 
   const addPersonaMemory = () => {
@@ -628,6 +879,16 @@ export function AiStudioView({
           { id: "posts", label: t.postsTab, icon: CalendarPlus },
           { id: "video", label: t.videoTab, icon: Film },
           { id: "series", label: t.seriesTab, icon: ImageIcon },
+          {
+            id: "brand-card",
+            label: lang === "vi" ? "Tạo Ảnh Card & QR" : "Brand Card & QR",
+            icon: Palette,
+          },
+          {
+            id: "teleprompter",
+            label: lang === "vi" ? "Livestream & Teleprompter" : "Live & Teleprompter",
+            icon: Radio,
+          },
         ].map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
@@ -822,7 +1083,25 @@ export function AiStudioView({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  {lang === "vi" ? "Ngôn ngữ đọc (Việt / Anh)" : "Voice Language"}
+                </label>
+                <select
+                  value={ttsLangMode}
+                  onChange={(e) => setTtsLangMode(e.target.value as "auto" | "vi-VN" | "en-US")}
+                  className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white"
+                >
+                  <option value="auto">
+                    {lang === "vi"
+                      ? "Tự động (Việt đọc Việt · Anh đọc Anh)"
+                      : "Auto-Detect (VN → vi-VN · EN → en-US)"}
+                  </option>
+                  <option value="vi-VN">Tiếng Việt (vi-VN)</option>
+                  <option value="en-US">English (en-US)</option>
+                </select>
+              </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   {lang === "vi" ? "Chọn giọng đọc AI" : "Select AI Voice"}
@@ -1030,35 +1309,93 @@ export function AiStudioView({
                   : "Automatically composes authentic editorial photography with persona captions — export crisp 1080x1080 PNG slides in one click."}
               </p>
             </div>
-            <button
-              type="button"
-              disabled={Boolean(scheduledKeys["series-all"])}
-              onClick={() =>
-                handleAddToSchedule(
-                  "series-all",
-                  `Series ảnh: ${seriesToRender[0]?.headline || topic}`,
-                  seriesToRender
-                    .map((s) => `Slide ${s.slideNumber}: ${s.headline} — ${s.caption}`)
-                    .join("\n"),
-                  "image_series",
-                  "instagram",
-                  "19:30",
-                )
-              }
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:bg-emerald-600 rounded-lg whitespace-nowrap shrink-0 self-start"
-            >
-              <CalendarPlus className="w-4 h-4" />
-              <span>
-                {scheduledKeys["series-all"]
-                  ? lang === "vi"
-                    ? "Đã đưa series vào lịch"
-                    : "Series Scheduled"
-                  : lang === "vi"
-                    ? "Đưa cả series vào lịch đăng"
-                    : "Schedule Full Series"}
-              </span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 self-start">
+              <button
+                type="button"
+                disabled={renderingVideo}
+                onClick={() => void handleRenderShortVideoWebm()}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0"
+              >
+                {renderingVideo ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Film className="w-4 h-4" />
+                )}
+                <span>
+                  {renderingVideo
+                    ? `${lang === "vi" ? "Đang dựng Video 9:16" : "Rendering 9:16"} (${videoRenderProgress}%)`
+                    : lang === "vi"
+                      ? "Xuất Video Reels/TikTok 9:16 (.WEBM)"
+                      : "Render 9:16 Short Video (.WEBM)"}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(scheduledKeys["series-all"])}
+                onClick={() =>
+                  handleAddToSchedule(
+                    "series-all",
+                    `Series ảnh: ${seriesToRender[0]?.headline || topic}`,
+                    seriesToRender
+                      .map((s) => `Slide ${s.slideNumber}: ${s.headline} — ${s.caption}`)
+                      .join("\n"),
+                    "image_series",
+                    "instagram",
+                    "19:30",
+                  )
+                }
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:bg-emerald-600 rounded-lg whitespace-nowrap shrink-0"
+              >
+                <CalendarPlus className="w-4 h-4" />
+                <span>
+                  {scheduledKeys["series-all"]
+                    ? lang === "vi"
+                      ? "Đã đưa series vào lịch"
+                      : "Series Scheduled"
+                    : lang === "vi"
+                      ? "Đưa cả series vào lịch đăng"
+                      : "Schedule Full Series"}
+                </span>
+              </button>
+            </div>
           </div>
+
+          {videoRenderError && (
+            <div className="p-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg">
+              {videoRenderError}
+            </div>
+          )}
+
+          {renderedVideoUrl && (
+            <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row items-center gap-4">
+              <video
+                src={renderedVideoUrl}
+                controls
+                playsInline
+                className="w-40 aspect-[9/16] rounded-lg bg-slate-900 object-cover shrink-0"
+              />
+              <div className="space-y-2 text-xs">
+                <div className="text-sm font-semibold text-slate-900">
+                  {lang === "vi"
+                    ? "Đã dựng xong Video Dọc 9:16 (720×1280) sẵn sàng đăng Reels / TikTok / Shorts!"
+                    : "Your 9:16 Vertical Short Video (720x1280) is ready!"}
+                </div>
+                <p className="text-slate-600 leading-relaxed">
+                  {lang === "vi"
+                    ? "Dựng trực tiếp trên trình duyệt (0đ · không watermark), có hiệu ứng chuyển động mượt và thanh tiến độ. Bạn có thể tải về ghép thêm nhạc trending trên TikTok/CapCut."
+                    : "Rendered 100% locally in your browser with Ken Burns motion and crisp persona typography."}
+                </p>
+                <a
+                  href={renderedVideoUrl}
+                  download="socialflow-reels-9x16.webm"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{lang === "vi" ? "Tải Video 9:16 (.WEBM)" : "Download 9:16 Video (.WEBM)"}</span>
+                </a>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             {seriesToRender.slice(0, 4).map((slide, idx) => {
@@ -1104,6 +1441,14 @@ export function AiStudioView({
             })}
           </div>
         </div>
+      )}
+
+      {/* Tab 5: Brand Visual Card & Scannable QR Exporter (.PNG) */}
+      {activeTab === "brand-card" && <BrandCardDesignerTab lang={lang} persona={persona} />}
+
+      {/* Tab 6: Livestream Run-of-Show & Auto-Scrolling Teleprompter */}
+      {activeTab === "teleprompter" && (
+        <LivestreamTeleprompterTab lang={lang} persona={persona} />
       )}
     </div>
   );

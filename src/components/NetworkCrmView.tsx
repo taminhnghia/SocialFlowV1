@@ -1,18 +1,24 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
+  BellRing,
   Check,
   CheckCircle2,
+  Copy,
   Download,
+  ExternalLink,
   EyeOff,
   FileSpreadsheet,
   Flame,
   Loader2,
   MessageSquare,
+  Package,
   Plus,
+  RefreshCw,
   Search,
   Send,
   ShieldAlert,
   Sparkles,
+  Trash2,
   Upload,
   UserPlus,
 } from "lucide-react";
@@ -30,10 +36,25 @@ import type {
 } from "../types/app";
 import { aiPost } from "../utils/aiClient";
 import { downloadPhoneImportTemplate, parsePhoneContactsFile } from "../utils/exportReports";
+import { getHotAlertSettings, sendHotLeadAlert } from "../utils/hotLeadAlerts";
+import {
+  buildAutoQuoteSnippet,
+  formatVnd,
+  loadProductCatalog,
+  saveProductCatalog,
+  type CatalogProduct,
+} from "../utils/productCatalog";
+import { AffiliatesCommissionTab } from "./AffiliatesCommissionTab";
+import { B2BQuotationBuilder } from "./B2BQuotationBuilder";
+import { B2BSalesKanbanTab } from "./B2BSalesKanbanTab";
 import { GoogleSheetsSyncModal } from "./GoogleSheetsSyncModal";
+import { OrdersAndLabelsTab } from "./OrdersAndLabelsTab";
+import { SupplyAndRecurringTab } from "./SupplyAndRecurringTab";
+import { UnifiedInboxTab } from "./UnifiedInboxTab";
 
 interface NetworkCrmViewProps {
   lang: Language;
+  initialTab?: string;
   contacts: ContactLead[];
   fanpages: FanpageAccount[];
   posts: ScheduledPost[];
@@ -42,7 +63,20 @@ interface NetworkCrmViewProps {
   ownerId: string;
   onImportContacts: (newContacts: ContactLead[]) => void;
   onUpdateContact: (id: string, patch: Partial<ContactLead>) => void;
+  onOpenSelfOrderPortal?: (params?: { refCode?: string; sku?: string }) => void;
 }
+
+const VALID_CRM_TABS = [
+  "crm",
+  "orders",
+  "supply-recurring",
+  "affiliates",
+  "kanban",
+  "inbox",
+  "comment-crm",
+  "drip-funnel",
+  "catalog",
+] as const;
 
 const DISCOVERABLE_POOL = [
   {
@@ -101,6 +135,7 @@ const INITIAL_INCOMING_COMMENTS: IncomingCommentItem[] = [
 
 export function NetworkCrmView({
   lang,
+  initialTab,
   contacts,
   fanpages,
   posts,
@@ -109,10 +144,21 @@ export function NetworkCrmView({
   ownerId,
   onImportContacts,
   onUpdateContact,
+  onOpenSelfOrderPortal,
 }: NetworkCrmViewProps) {
   const t = TRANSLATIONS[lang].networkCrm;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [activeTab, setActiveTab] = useState<"crm" | "comment-crm" | "drip-funnel">("crm");
+  const [activeTab, setActiveTab] = useState<(typeof VALID_CRM_TABS)[number]>(() =>
+    initialTab && (VALID_CRM_TABS as readonly string[]).includes(initialTab)
+      ? (initialTab as (typeof VALID_CRM_TABS)[number])
+      : "crm",
+  );
+
+  useEffect(() => {
+    if (initialTab && (VALID_CRM_TABS as readonly string[]).includes(initialTab)) {
+      setActiveTab(initialTab as (typeof VALID_CRM_TABS)[number]);
+    }
+  }, [initialTab]);
   const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
 
   // Tab 1: CRM & Natural Reply state
@@ -142,14 +188,20 @@ export function NetworkCrmView({
   const [newCommentText, setNewCommentText] = useState("");
   const [productContext, setProductContext] = useState(
     lang === "vi"
-      ? "Hệ thống tự động hóa nội dung & tăng trưởng đa Fanpage SocialFlow"
-      : "SocialFlow multi-fanpage content & growth automation",
+      ? "Cà phê rang mộc ROAR COFFEE® (roarcoffee.vn) — Lẻ, Sỉ HORECA & Hộp quà doanh nghiệp"
+      : "ROAR COFFEE® Specialty & Craft Roasted Coffee (roarcoffee.vn)",
   );
   const [scanningComments, setScanningComments] = useState(false);
   const [commentScanError, setCommentScanError] = useState<string | null>(null);
   const [analyzedLeads, setAnalyzedLeads] = useState<AnalyzedCommentLead[]>([]);
   const [savedLeadIds, setSavedLeadIds] = useState<Record<string, boolean>>({});
   const [hiddenCommentIds, setHiddenCommentIds] = useState<Record<string, boolean>>({});
+  const [quotePreviewById, setQuotePreviewById] = useState<Record<string, string>>({});
+  const [copiedQuoteId, setCopiedQuoteId] = useState<string | null>(null);
+  const [alertingLeadId, setAlertingLeadId] = useState<string | null>(null);
+  const [alertStatusById, setAlertStatusById] = useState<
+    Record<string, { ok: boolean; text: string }>
+  >({});
 
   // Tab 3: Feature #5 Smart Drip Funnel (Day 1 -> Day 3 -> Day 7)
   const [dripContactId, setDripContactId] = useState<string>(contacts[0]?.id || "");
@@ -163,6 +215,26 @@ export function NetworkCrmView({
   const [dripLoading, setDripLoading] = useState(false);
   const [dripError, setDripError] = useState<string | null>(null);
   const [dripPlan, setDripPlan] = useState<DripFunnelPlan | null>(null);
+
+  // Tab 4: Product Catalog & Live Auto-Quote state
+  const [catalog, setCatalog] = useState<CatalogProduct[]>(() => loadProductCatalog());
+  const [syncUrl, setSyncUrl] = useState("https://www.roarcoffee.vn");
+  const [syncingSite, setSyncingSite] = useState(false);
+  const [syncSiteResult, setSyncSiteResult] = useState<{
+    ok: boolean;
+    title?: string;
+    description?: string;
+    detail: string;
+  } | null>(null);
+  const [newSkuCode, setNewSkuCode] = useState("");
+  const [newSkuName, setNewSkuName] = useState("");
+  const [newSkuCategory, setNewSkuCategory] =
+    useState<CatalogProduct["category"]>("B2C Rang Mộc");
+  const [newSkuRetail, setNewSkuRetail] = useState("195000");
+  const [newSkuWholesale, setNewSkuWholesale] = useState("145000");
+  const [newSkuUnit, setNewSkuUnit] = useState("Gói 500g");
+  const [newSkuKeywords, setNewSkuKeywords] = useState("rang mộc, espresso, sỉ");
+  const [newSkuNote, setNewSkuNote] = useState("");
 
   const selectedContact =
     contacts.find((c) => c.id === selectedContactId) ?? contacts[0] ?? null;
@@ -333,10 +405,202 @@ export function NetworkCrmView({
         if (item.shouldHideComment) autoHidden[item.id] = true;
       });
       setHiddenCommentIds(autoHidden);
+
+      // Auto-dispatch real-time Telegram/Zalo alerts for HOT leads if enabled & configured
+      const alertCfg = getHotAlertSettings();
+      if (alertCfg.autoAlertOnHotLead) {
+        const hotLeads = list.filter((item) => item.temperature.toLowerCase() === "hot");
+        if (hotLeads.length > 0) {
+          let deliveredCount = 0;
+          for (const hotLead of hotLeads) {
+            const sourceComment = incomingComments.find((c) => c.id === hotLead.id);
+            const suggestedQuote = buildAutoQuoteSnippet(
+              hotLead.authorName,
+              `${sourceComment?.text || ""} ${hotLead.intentSummary} ${productContext}`,
+              catalog,
+              persona.name,
+            );
+            const alertRes = await sendHotLeadAlert({
+              authorName: hotLead.authorName,
+              phone: hotLead.detectedPhone,
+              intentSummary: hotLead.intentSummary,
+              postTitle: sourceComment?.postTitle,
+              suggestedQuote,
+            });
+            if (alertRes.delivered) {
+              deliveredCount += 1;
+              setAlertStatusById((prev) => ({
+                ...prev,
+                [hotLead.id]: { ok: true, text: alertRes.detail },
+              }));
+            }
+          }
+          if (deliveredCount > 0) {
+            setImportFeedback(
+              lang === "vi"
+                ? `Đã tự động bắn cảnh báo ${deliveredCount} khách NÓNG về Telegram/Zalo OA kèm báo giá chuẩn kho.`
+                : `Automatically dispatched ${deliveredCount} HOT lead alert(s) to Telegram/Zalo.`,
+            );
+          }
+        }
+      }
     } catch (err) {
       setCommentScanError(err instanceof Error ? err.message : "Lỗi kết nối AI quét bình luận.");
     } finally {
       setScanningComments(false);
+    }
+  };
+
+  const handleGenerateAndCopyQuote = async (lead: AnalyzedCommentLead) => {
+    const sourceComment = incomingComments.find((c) => c.id === lead.id);
+    const snippet = buildAutoQuoteSnippet(
+      lead.authorName,
+      `${sourceComment?.text || ""} ${lead.intentSummary} ${lead.interestTag || ""} ${productContext}`,
+      catalog,
+      persona.name,
+    );
+    setQuotePreviewById((prev) => ({ ...prev, [lead.id]: snippet }));
+    try {
+      await navigator.clipboard.writeText(snippet);
+      setCopiedQuoteId(lead.id);
+      window.setTimeout(() => {
+        setCopiedQuoteId((curr) => (curr === lead.id ? null : curr));
+      }, 2200);
+    } catch {
+      // Clipboard may be blocked in restricted iframes; preview box is shown below
+    }
+  };
+
+  const handleSendManualAlert = async (lead: AnalyzedCommentLead) => {
+    setAlertingLeadId(lead.id);
+    try {
+      const sourceComment = incomingComments.find((c) => c.id === lead.id);
+      const suggestedQuote =
+        quotePreviewById[lead.id] ||
+        buildAutoQuoteSnippet(
+          lead.authorName,
+          `${sourceComment?.text || ""} ${lead.intentSummary} ${productContext}`,
+          catalog,
+          persona.name,
+        );
+      const res = await sendHotLeadAlert({
+        authorName: lead.authorName,
+        phone: lead.detectedPhone,
+        intentSummary: lead.intentSummary,
+        postTitle: sourceComment?.postTitle,
+        suggestedQuote,
+      });
+      setAlertStatusById((prev) => ({
+        ...prev,
+        [lead.id]: { ok: res.delivered, text: res.detail },
+      }));
+    } finally {
+      setAlertingLeadId(null);
+    }
+  };
+
+  const updateCatalogState = (next: CatalogProduct[]) => {
+    setCatalog(next);
+    saveProductCatalog(next);
+  };
+
+  const handleToggleProductStock = (id: string) => {
+    updateCatalogState(
+      catalog.map((item) => (item.id === id ? { ...item, inStock: !item.inStock } : item)),
+    );
+  };
+
+  const handleAdjustProductQty = (id: string, delta: number) => {
+    updateCatalogState(
+      catalog.map((item) => {
+        if (item.id !== id) return item;
+        const nextQty = Math.max(0, item.stockQty + delta);
+        return { ...item, stockQty: nextQty, inStock: nextQty > 0 };
+      }),
+    );
+  };
+
+  const handleDeleteProduct = (id: string) => {
+    updateCatalogState(catalog.filter((item) => item.id !== id));
+  };
+
+  const handleAddProduct = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newSkuName.trim()) return;
+    const retail = Math.max(1000, Number(newSkuRetail) || 0);
+    const wholesale = Math.max(1000, Number(newSkuWholesale) || Math.round(retail * 0.75));
+    const item: CatalogProduct = {
+      id: `prod-${Date.now()}`,
+      sku: newSkuCode.trim().toUpperCase() || `SKU-${Date.now().toString().slice(-4)}`,
+      name: newSkuName.trim(),
+      category: newSkuCategory,
+      retailPriceVnd: retail,
+      wholesalePriceVnd: wholesale,
+      unit: newSkuUnit.trim() || "Gói 500g",
+      inStock: true,
+      stockQty: 100,
+      keywords: newSkuKeywords
+        .split(",")
+        .map((k) => k.trim())
+        .filter(Boolean),
+      productUrl: `${syncUrl.replace(/\/$/, "")}/?utm_source=crm&utm_medium=auto_quote`,
+      shortNote:
+        newSkuNote.trim() ||
+        "Hàng rang mới trong tuần, giao toàn quốc & hỗ trợ gửi mẫu thử cho chủ quán.",
+    };
+    updateCatalogState([item, ...catalog]);
+    setNewSkuCode("");
+    setNewSkuName("");
+    setNewSkuNote("");
+    setImportFeedback(
+      lang === "vi"
+        ? `Đã thêm sản phẩm "${item.name}" vào Kho Giá Auto-Quote.`
+        : `Added "${item.name}" to the Auto-Quote Catalog.`,
+    );
+  };
+
+  const handleSyncWebsiteCatalog = async () => {
+    if (!syncUrl.trim()) return;
+    setSyncingSite(true);
+    setSyncSiteResult(null);
+    try {
+      const response = await fetch("/api/catalog/sync-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: syncUrl.trim() }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        setSyncSiteResult({
+          ok: false,
+          detail: data.error || "Không thể kết nối website để đồng bộ.",
+        });
+        return;
+      }
+      const resolvedTitle = data.siteTitle || data.title || "";
+      const resolvedDesc = data.siteDescription || data.description || "";
+      setSyncSiteResult({
+        ok: true,
+        title: resolvedTitle,
+        description: resolvedDesc,
+        detail:
+          lang === "vi"
+            ? `Kết nối thành công tới ${data.url}. Toàn bộ link UTM báo giá đã đồng bộ theo tên miền này.`
+            : `Connected to ${data.url}. UTM quote links are now synced.`,
+      });
+      if (resolvedTitle) {
+        setProductContext(`${resolvedTitle} (${data.url})`);
+      }
+    } catch {
+      setSyncSiteResult({
+        ok: false,
+        detail:
+          lang === "vi"
+            ? "Lỗi mạng khi kiểm tra website đồng bộ."
+            : "Network error while syncing website.",
+      });
+    } finally {
+      setSyncingSite(false);
     }
   };
 
@@ -350,7 +614,7 @@ export function NetworkCrmView({
       interest: lead.interestTag || "Quan tâm dịch vụ",
       sourceGroup: `Comment-to-CRM (${lead.temperature.toUpperCase()})`,
       friendStatus: "nurturing",
-      lastInteractionSummary: `[${lead.temperature.toUpperCase()}] ${lead.intentSummary} · Đã tự inbox: "${lead.dmClosingMessage.slice(0, 120)}"`,
+      lastInteractionSummary: `[${lead.temperature.toUpperCase()}] ${lead.intentSummary} · Đã tự inbox: "${(quotePreviewById[lead.id] || lead.dmClosingMessage).slice(0, 140)}"`,
     };
     onImportContacts([newLead]);
     setSavedLeadIds((prev) => ({ ...prev, [lead.id]: true }));
@@ -470,20 +734,47 @@ export function NetworkCrmView({
         />
       )}
 
-      {/* Segmented Navigation: CRM | Comment-to-CRM Shield | Smart 7-Day Drip Funnel */}
+      {/* Segmented Navigation: CRM | B2B Kanban | Unified Inbox & /Macros | Comment-to-CRM | Smart 7-Day Drip | Catalog & PDF Quote */}
       <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto">
         {[
           {
             id: "crm",
-            label: lang === "vi" ? `Danh bạ & Tương tác (${contacts.length})` : `CRM (${contacts.length})`,
+            label: lang === "vi" ? `Danh bạ (${contacts.length})` : `CRM (${contacts.length})`,
+          },
+          {
+            id: "orders",
+            label: lang === "vi" ? "Đơn & VietQR" : "Orders & VietQR",
+          },
+          {
+            id: "supply-recurring",
+            label: lang === "vi" ? "Định Kỳ & Kho Nhân" : "Recurring & BOM",
+          },
+          {
+            id: "affiliates",
+            label: lang === "vi" ? "CTV & Hoa Hồng" : "Affiliates",
+          },
+          {
+            id: "kanban",
+            label: lang === "vi" ? "Pipeline Sỉ" : "B2B Kanban",
+          },
+          {
+            id: "inbox",
+            label: lang === "vi" ? "Hộp Thư /Macros" : "Inbox /Macros",
           },
           {
             id: "comment-crm",
-            label: lang === "vi" ? "Comment-to-CRM Chốt Đơn & Ẩn SĐT" : "Comment-to-CRM Shield",
+            label: lang === "vi" ? "Quét Bình Luận" : "Comment Shield",
           },
           {
             id: "drip-funnel",
-            label: lang === "vi" ? "Phễu Chăm Sóc Ngày 1→3→7" : "Smart 7-Day Drip Funnel",
+            label: lang === "vi" ? "Phễu 1→3→7" : "7-Day Drip",
+          },
+          {
+            id: "catalog",
+            label:
+              lang === "vi"
+                ? `Kho & PDF (${catalog.length})`
+                : `Catalog & PDF (${catalog.length})`,
           },
         ].map((tab) => (
           <button
@@ -512,6 +803,16 @@ export function NetworkCrmView({
             {lang === "vi" ? "Đóng" : "Dismiss"}
           </button>
         </div>
+      )}
+
+      {/* TAB 1.5: Auto-Recurring B2B/B2C Coffee Subscriptions & Green Bean BOM Auto-PO */}
+      {activeTab === "supply-recurring" && (
+        <SupplyAndRecurringTab
+          lang={lang}
+          catalog={catalog}
+          persona={persona}
+          onFeedback={setImportFeedback}
+        />
       )}
 
       {/* TAB 1: Friend Discovery, Phone CRM & Natural AI Reply */}
@@ -987,6 +1288,73 @@ export function NetworkCrmView({
                           <p className="text-slate-800 leading-relaxed">{lead.dmClosingMessage}</p>
                         </div>
                       </div>
+
+                      {/* Stock-Aware Auto-Quote & Real-Time Telegram/Zalo Alert Bar */}
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => handleGenerateAndCopyQuote(lead)}
+                          className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg"
+                        >
+                          {copiedQuoteId === lead.id ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-700" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {copiedQuoteId === lead.id
+                              ? lang === "vi"
+                                ? "Đã chép báo giá chuẩn kho"
+                                : "Copied Stock Quote"
+                              : lang === "vi"
+                                ? "Tạo & Chép Báo Giá Chuẩn Kho"
+                                : "Generate & Copy Stock Quote"}
+                          </span>
+                        </button>
+
+                        {(isHot || isWarm) && (
+                          <button
+                            type="button"
+                            disabled={alertingLeadId === lead.id}
+                            onClick={() => handleSendManualAlert(lead)}
+                            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 disabled:opacity-60 rounded-lg"
+                          >
+                            {alertingLeadId === lead.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <BellRing className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {lang === "vi" ? "Bắn Telegram / Zalo OA" : "Alert Telegram / Zalo"}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+
+                      {quotePreviewById[lead.id] && (
+                        <div className="p-3 rounded-lg bg-amber-50/70 border border-amber-200 text-xs space-y-1">
+                          <div className="font-semibold text-amber-900">
+                            {lang === "vi"
+                              ? "Mẫu Báo Giá Tự Động (Khớp SKU & Giá Sỉ/Lẻ trong Kho):"
+                              : "Auto-Matched Product Catalog Quote:"}
+                          </div>
+                          <p className="text-slate-800 whitespace-pre-line leading-relaxed">
+                            {quotePreviewById[lead.id]}
+                          </p>
+                        </div>
+                      )}
+
+                      {alertStatusById[lead.id] && (
+                        <div
+                          className={`p-2.5 rounded-lg text-xs border ${
+                            alertStatusById[lead.id].ok
+                              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                              : "bg-amber-50 border-amber-200 text-amber-900"
+                          }`}
+                        >
+                          {alertStatusById[lead.id].text}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -1192,6 +1560,359 @@ export function NetworkCrmView({
             )}
           </div>
         </div>
+      )}
+
+      {/* TAB 1.2: B2B/HORECA Sales Kanban & 14-21 Day Reorder Reminder */}
+      {activeTab === "kanban" && (
+        <B2BSalesKanbanTab
+          lang={lang}
+          contacts={contacts}
+          persona={persona}
+          onUpdateContact={onUpdateContact}
+          onFeedback={setImportFeedback}
+        />
+      )}
+
+      {/* TAB 1.5: Unified Multi-Channel Inbox & Slash Quick-Reply Macros */}
+      {activeTab === "inbox" && (
+        <UnifiedInboxTab
+          lang={lang}
+          contacts={contacts}
+          catalog={catalog}
+          persona={persona}
+          onUpdateContact={onUpdateContact}
+          onFeedback={setImportFeedback}
+        />
+      )}
+
+      {/* TAB 4: Product Catalog, Live Auto-Quote & 1-Click B2B PDF Quotation Builder */}
+      {activeTab === "catalog" && (
+        <div className="space-y-6">
+          <B2BQuotationBuilder
+            lang={lang}
+            contacts={contacts}
+            catalog={catalog}
+            persona={persona}
+            websiteUrl={syncUrl}
+            onFeedback={setImportFeedback}
+          />
+
+          {/* Live Website Sync Bar */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                  <Package className="w-4 h-4 text-amber-700" />
+                  <span>
+                    {lang === "vi"
+                      ? "Kho Sản Phẩm & Bảng Giá Sỉ/Lẻ Tự Động Báo Giá (Auto-Quote)"
+                      : "Product Catalog & Stock-Aware Auto-Quote"}
+                  </span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-1">
+                  {lang === "vi"
+                    ? "Mỗi khi khách hỏi giá ở Comment-to-CRM, hệ thống tự đối chiếu từ khóa, giá sỉ/lẻ & tồn kho thực tế tại đây để xuất báo giá chuẩn kèm link UTM."
+                    : "When leads ask for pricing in Comment-to-CRM, SocialFlow matches SKUs, wholesale/retail prices, and live stock here."}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="url"
+                  value={syncUrl}
+                  onChange={(e) => setSyncUrl(e.target.value)}
+                  placeholder="https://www.roarcoffee.vn"
+                  className="min-h-[40px] w-60 px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white"
+                />
+                <button
+                  type="button"
+                  disabled={syncingSite}
+                  onClick={handleSyncWebsiteCatalog}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg whitespace-nowrap"
+                >
+                  {syncingSite ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {lang === "vi" ? "Đồng bộ Website thực tế" : "Sync Live Website"}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {syncSiteResult && (
+              <div
+                className={`p-3 rounded-lg text-xs border space-y-1 ${
+                  syncSiteResult.ok
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                    : "bg-red-50 border-red-200 text-red-800"
+                }`}
+              >
+                <div className="font-semibold">{syncSiteResult.detail}</div>
+                {syncSiteResult.title && (
+                  <div className="text-slate-700">
+                    <strong>Title:</strong> {syncSiteResult.title}
+                  </div>
+                )}
+                {syncSiteResult.description && (
+                  <div className="text-slate-600">
+                    <strong>Meta:</strong> {syncSiteResult.description}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+            {/* Left: Quick Add SKU Form */}
+            <form
+              onSubmit={handleAddProduct}
+              className="xl:col-span-4 bg-white border border-slate-200 rounded-xl p-5 space-y-3.5 self-start"
+            >
+              <h3 className="text-sm font-semibold text-slate-900">
+                {lang === "vi" ? "Thêm Sản Phẩm / Gói Sỉ Mới" : "Add Product / Wholesale SKU"}
+              </h3>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    {lang === "vi" ? "Mã SKU" : "SKU Code"}
+                  </label>
+                  <input
+                    type="text"
+                    value={newSkuCode}
+                    onChange={(e) => setNewSkuCode(e.target.value)}
+                    placeholder="ROAR-CB-500"
+                    className="w-full min-h-[38px] px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg bg-slate-50 focus:bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    {lang === "vi" ? "Nhóm hàng" : "Category"}
+                  </label>
+                  <select
+                    value={newSkuCategory}
+                    onChange={(e) =>
+                      setNewSkuCategory(e.target.value as CatalogProduct["category"])
+                    }
+                    className="w-full min-h-[38px] px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white"
+                  >
+                    <option value="B2C Rang Mộc">B2C Rang Mộc</option>
+                    <option value="B2B HORECA / Sỉ">B2B HORECA / Sỉ</option>
+                    <option value="Quà Tặng">Quà Tặng</option>
+                    <option value="Tiện Lợi">Tiện Lợi</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  {lang === "vi" ? "Tên sản phẩm" : "Product Name"}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newSkuName}
+                  onChange={(e) => setNewSkuName(e.target.value)}
+                  placeholder="VD: ROAR Cold Brew Túi Lọc 250g"
+                  className="w-full min-h-[38px] px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    {lang === "vi" ? "Giá lẻ (đ)" : "Retail"}
+                  </label>
+                  <input
+                    type="number"
+                    min={1000}
+                    step={1000}
+                    value={newSkuRetail}
+                    onChange={(e) => setNewSkuRetail(e.target.value)}
+                    className="w-full min-h-[38px] px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg bg-slate-50 focus:bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    {lang === "vi" ? "Giá sỉ (đ)" : "Wholesale"}
+                  </label>
+                  <input
+                    type="number"
+                    min={1000}
+                    step={1000}
+                    value={newSkuWholesale}
+                    onChange={(e) => setNewSkuWholesale(e.target.value)}
+                    className="w-full min-h-[38px] px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg bg-slate-50 focus:bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    {lang === "vi" ? "Đơn vị" : "Unit"}
+                  </label>
+                  <input
+                    type="text"
+                    value={newSkuUnit}
+                    onChange={(e) => setNewSkuUnit(e.target.value)}
+                    className="w-full min-h-[38px] px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  {lang === "vi"
+                    ? "Từ khóa nhận diện bình luận (cách nhau dấu phẩy)"
+                    : "Auto-match keywords (comma-separated)"}
+                </label>
+                <input
+                  type="text"
+                  value={newSkuKeywords}
+                  onChange={(e) => setNewSkuKeywords(e.target.value)}
+                  className="w-full min-h-[38px] px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  {lang === "vi" ? "Điểm nhấn bán hàng ngắn" : "Sales Highlight Note"}
+                </label>
+                <textarea
+                  rows={2}
+                  value={newSkuNote}
+                  onChange={(e) => setNewSkuNote(e.target.value)}
+                  placeholder="VD: Hỗ trợ mẫu thử 500g miễn phí cho chủ quán mới..."
+                  className="w-full px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white"
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{lang === "vi" ? "Lưu SKU vào Kho Auto-Quote" : "Save SKU to Catalog"}</span>
+              </button>
+            </form>
+
+            {/* Right: Active Catalog List */}
+            <div className="xl:col-span-8 space-y-3">
+              {catalog.map((item) => (
+                <div
+                  key={item.id}
+                  className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                >
+                  <div className="space-y-1.5 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-[11px] font-semibold text-slate-500">
+                        {item.sku}
+                      </span>
+                      <span className="text-[11px] font-semibold text-amber-800">
+                        {item.category}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleProductStock(item.id)}
+                        className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${
+                          item.inStock
+                            ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                            : "bg-red-50 border-red-200 text-red-700"
+                        }`}
+                      >
+                        {item.inStock
+                          ? lang === "vi"
+                            ? `Còn hàng (${item.stockQty})`
+                            : `In Stock (${item.stockQty})`
+                          : lang === "vi"
+                            ? "Tạm hết hàng"
+                            : "Out of Stock"}
+                      </button>
+                    </div>
+
+                    <div className="text-sm font-bold text-slate-900">{item.name}</div>
+                    <p className="text-xs text-slate-600">{item.shortNote}</p>
+
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs pt-0.5">
+                      <span className="font-mono tabular-nums text-slate-800">
+                        <strong>{lang === "vi" ? "Lẻ:" : "Retail:"}</strong>{" "}
+                        {formatVnd(item.retailPriceVnd)}/{item.unit}
+                      </span>
+                      <span className="font-mono tabular-nums text-emerald-700">
+                        <strong>{lang === "vi" ? "Sỉ B2B:" : "Wholesale:"}</strong>{" "}
+                        {formatVnd(item.wholesalePriceVnd)}/{item.unit}
+                      </span>
+                      <a
+                        href={item.productUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-blue-600 hover:underline"
+                      >
+                        <span>UTM Link</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div className="inline-flex items-center border border-slate-200 rounded-lg overflow-hidden bg-slate-50">
+                      <button
+                        type="button"
+                        onClick={() => handleAdjustProductQty(item.id, -10)}
+                        className="min-h-[34px] px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-200"
+                        title="-10"
+                      >
+                        -10
+                      </button>
+                      <span className="px-2.5 text-xs font-mono tabular-nums text-slate-900">
+                        {item.stockQty}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleAdjustProductQty(item.id, 10)}
+                        className="min-h-[34px] px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-200"
+                        title="+10"
+                      >
+                        +10
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteProduct(item.id)}
+                      className="min-h-[34px] p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                      title={lang === "vi" ? "Xóa sản phẩm" : "Delete product"}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: Orders Ledger, Delivery Note PDF & Roast-Date QR Labels */}
+      {activeTab === "orders" && (
+        <OrdersAndLabelsTab
+          lang={lang}
+          contacts={contacts}
+          catalog={catalog}
+          persona={persona}
+          onUpdateContact={onUpdateContact}
+          onFeedback={setImportFeedback}
+          onOpenSelfOrderPortal={onOpenSelfOrderPortal}
+        />
+      )}
+
+      {/* TAB: Affiliates / CTV & Referral Commission Program */}
+      {activeTab === "affiliates" && (
+        <AffiliatesCommissionTab
+          lang={lang}
+          onOpenSelfOrderPortal={(params) => onOpenSelfOrderPortal?.(params)}
+          onFeedback={setImportFeedback}
+        />
       )}
     </div>
   );

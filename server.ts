@@ -15,8 +15,25 @@ import {
   generateLocalNaturalReply,
   generateLocalSeedingPod,
   generateLocalStrategy,
+  generateLocalWeeklyBatch,
   type EngineMode,
 } from "./server/localEngine";
+import {
+  dispatchShippingOrder,
+  getAutonomousRuntimeStatus,
+  markBankPaymentsReconciled,
+  markInboundEventsIngested,
+  markShippingEventsIngested,
+  recordBankPaymentEvent,
+  recordInboundWebhookEvent,
+  recordShippingStatusWebhook,
+  runCronSweep,
+  startAutonomousCronWorker,
+  syncCronQueue,
+  triggerDailyRoutineNow,
+  updateDailyRoutine,
+  verifyInboundWebhookSecret,
+} from "./server/autonomousRuntime";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -795,10 +812,12 @@ app.post("/api/ai/tts-dub", async (req, res) => {
       scriptText,
       voiceName = "Kore",
       style = "Tự nhiên, truyền cảm, rõ chữ, nhịp điệu cuốn hút cho video ngắn",
+      ttsLanguage = "auto",
     } = req.body as {
       scriptText?: string;
       voiceName?: string;
       style?: string;
+      ttsLanguage?: string;
     };
 
     if (!scriptText || typeof scriptText !== "string" || scriptText.trim().length < 5) {
@@ -813,10 +832,17 @@ app.post("/api/ai/tts-dub", async (req, res) => {
         mode: "browser_tts",
         engineUsed: "local",
         voiceName: safeVoice,
-        message: "Đang sử dụng giọng đọc trình duyệt (Web Speech API) miễn phí 0đ — không cần Gemini.",
+        message: "Đang sử dụng giọng đọc trình duyệt (Web Speech API) miễn phí 0đ — tự khớp giọng Việt/Anh.",
       });
       return;
     }
+
+    const hasViChars =
+      /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i.test(scriptText);
+    const resolvedLangDirective =
+      ttsLanguage === "vi-VN" || (ttsLanguage === "auto" && hasViChars)
+        ? "Speak strictly in native Vietnamese (vi-VN) with natural pronunciation."
+        : "Speak strictly in native English (en-US) with natural pronunciation.";
 
     const ttsAi = getTtsGeminiClient();
 
@@ -829,7 +855,7 @@ app.post("/api/ai/tts-dub", async (req, res) => {
             {
               text: scriptText.trim().slice(0, 2400),
               speechMetadata: {
-                style: style.slice(0, 180),
+                style: `${resolvedLangDirective} ${style.slice(0, 140)}`,
               },
             },
           ],
@@ -1207,7 +1233,500 @@ Hãy tạo phễu nhắn tin chăm sóc 3 chặng tự động (dừng ngay khi 
   }
 });
 
+// 14. 7-Day Balanced Content Calendar Batch Generator (40% Value / 30% Story / 20% Community / 10% Conversion)
+app.post("/api/ai/weekly-batch", async (req, res) => {
+  try {
+    const {
+      brandTopic,
+      websiteUrl,
+      personaName,
+      targetPages = [],
+      language = "vi",
+    } = req.body as {
+      brandTopic?: string;
+      websiteUrl?: string;
+      personaName?: string;
+      targetPages?: string[];
+      language?: "vi" | "en";
+    };
+
+    if (!brandTopic || typeof brandTopic !== "string" || brandTopic.trim().length < 2) {
+      res.status(400).json({ error: "Vui lòng nhập chủ đề thương hiệu để sinh lịch đăng 7 ngày." });
+      return;
+    }
+
+    if (resolveEngineMode(req) === "local") {
+      res.json(
+        generateLocalWeeklyBatch({
+          brandTopic,
+          websiteUrl,
+          personaName,
+          targetPages,
+          language,
+        }),
+      );
+      return;
+    }
+
+    const ai = getGeminiClient();
+    const pagesList =
+      Array.isArray(targetPages) && targetPages.length > 0
+        ? targetPages.slice(0, 5).join(", ")
+        : "Fanpage Chính, Fanpage Vệ Tinh B2C, Fanpage B2B";
+
+    const response = await ai.models.generateContent({
+      model: "gemini-4-hydrogen",
+      contents: `Chủ đề thương hiệu: "${brandTopic.trim().slice(0, 220)}"
+Website gắn UTM: ${(websiteUrl || "https://www.roarcoffee.vn").slice(0, 140)}
+Nhân vật thương hiệu: ${personaName || "ROAR COFFEE®"}
+Các kênh hiện có: ${pagesList}
+Ngôn ngữ: ${language === "en" ? "English" : "Tiếng Việt"}
+
+Hãy tạo trọn bộ lịch đăng 7 ngày (7 bài chủ lực) theo tỷ lệ chuẩn 40% Giá trị · 30% Hậu trường/Kể chuyện · 20% Cộng đồng · 10% Chuyển đổi, có sẵn mốc ngày giờ vàng và link UTM về website.`,
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            summary: { type: Type.STRING },
+            posts: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  content: { type: Type.STRING },
+                  contentType: { type: Type.STRING },
+                  platform: { type: Type.STRING },
+                  targetPage: { type: Type.STRING },
+                  scheduledAt: { type: Type.STRING },
+                  crossSharePages: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  pillar: { type: Type.STRING },
+                  estimatedReach: { type: Type.INTEGER },
+                },
+                required: [
+                  "title",
+                  "content",
+                  "contentType",
+                  "platform",
+                  "targetPage",
+                  "scheduledAt",
+                  "crossSharePages",
+                  "pillar",
+                  "estimatedReach",
+                ],
+              },
+            },
+          },
+          required: ["summary", "posts"],
+        },
+      },
+    });
+
+    res.json(JSON.parse((response.text ?? "{}").trim()));
+  } catch (error) {
+    handleApiError(res, error);
+  }
+});
+
+// 15. Real Facebook Fanpage Direct Publisher via Meta Graph API v21.0
+app.post("/api/social/publish-facebook", async (req, res) => {
+  try {
+    const { pageId, pageAccessToken, message, link } = req.body as {
+      pageId?: string;
+      pageAccessToken?: string;
+      message?: string;
+      link?: string;
+    };
+
+    const cleanPageId = String(pageId || "").trim();
+    const cleanToken = String(pageAccessToken || "").trim();
+    const cleanMessage = String(message || "").trim();
+
+    if (!/^\d{5,32}$/.test(cleanPageId)) {
+      res.status(400).json({ error: "Facebook Page ID không hợp lệ (chỉ gồm các chữ số)." });
+      return;
+    }
+    if (!cleanToken || cleanToken.length < 20) {
+      res.status(400).json({ error: "Page Access Token không hợp lệ." });
+      return;
+    }
+    if (!cleanMessage) {
+      res.status(400).json({ error: "Nội dung bài đăng không được để trống." });
+      return;
+    }
+
+    const params = new URLSearchParams();
+    params.set("message", cleanMessage.slice(0, 5000));
+    params.set("access_token", cleanToken);
+    if (link && typeof link === "string" && /^https:\/\/[^\s]+$/i.test(link.trim())) {
+      params.set("link", link.trim().slice(0, 500));
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const fbRes = await fetch(`https://graph.facebook.com/v21.0/${cleanPageId}/feed`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: params.toString(),
+        signal: controller.signal,
+      });
+      const fbData = (await fbRes.json()) as {
+        id?: string;
+        error?: { message?: string; code?: number };
+      };
+      if (!fbRes.ok || !fbData.id) {
+        res.status(fbRes.status >= 400 ? fbRes.status : 502).json({
+          published: false,
+          error: fbData.error?.message || "Facebook Graph API từ chối đăng bài. Kiểm tra lại quyền pages_manage_posts của token.",
+        });
+        return;
+      }
+      res.json({
+        published: true,
+        postId: fbData.id,
+        permalink: `https://www.facebook.com/${fbData.id}`,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (error) {
+    res.status(502).json({
+      published: false,
+      error: error instanceof Error ? error.message : "Không thể kết nối Facebook Graph API.",
+    });
+  }
+});
+
+// 16. Real-Time Hot-Lead Alert Dispatcher to Telegram Bot API
+app.post("/api/alerts/telegram", async (req, res) => {
+  try {
+    const { botToken, chatId, message } = req.body as {
+      botToken?: string;
+      chatId?: string;
+      message?: string;
+    };
+
+    const cleanToken = String(botToken || "").trim();
+    const cleanChatId = String(chatId || "").trim();
+    const cleanMsg = String(message || "").trim();
+
+    if (!/^\d{6,15}:[A-Za-z0-9_-]{20,64}$/.test(cleanToken)) {
+      res.status(400).json({ error: "Telegram Bot Token không đúng định dạng (VD: 123456:ABC-DEF...)." });
+      return;
+    }
+    if (!/^-?\d{5,20}$/.test(cleanChatId)) {
+      res.status(400).json({ error: "Telegram Chat ID không hợp lệ (chỉ gồm chữ số, có thể bắt đầu bằng dấu -)." });
+      return;
+    }
+    if (!cleanMsg) {
+      res.status(400).json({ error: "Nội dung cảnh báo không được để trống." });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const tgRes = await fetch(`https://api.telegram.org/bot${cleanToken}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: cleanChatId,
+          text: cleanMsg.slice(0, 3800),
+        }),
+        signal: controller.signal,
+      });
+      const tgData = (await tgRes.json()) as {
+        ok?: boolean;
+        description?: string;
+        result?: { message_id?: number };
+      };
+      if (!tgRes.ok || !tgData.ok) {
+        res.status(tgRes.status >= 400 ? tgRes.status : 502).json({
+          delivered: false,
+          error: tgData.description || "Telegram từ chối tin nhắn. Hãy kiểm tra Bot Token và Chat ID.",
+        });
+        return;
+      }
+      res.json({
+        delivered: true,
+        messageId: tgData.result?.message_id,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (error) {
+    res.status(502).json({
+      delivered: false,
+      error: error instanceof Error ? error.message : "Không thể kết nối Telegram API.",
+    });
+  }
+});
+
+// 17. Live Website Catalog & Brand Metadata Sync (SSRF-safe HTTPS fetch)
+app.post("/api/catalog/sync-url", async (req, res) => {
+  try {
+    const { url } = req.body as { url?: string };
+    const cleanUrl = String(url || "").trim();
+    if (!cleanUrl || !isSafeExternalWebhookUrl(cleanUrl)) {
+      res.status(400).json({ error: "URL không hợp lệ. Chỉ chấp nhận địa chỉ website HTTPS công khai." });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const pageRes = await fetch(cleanUrl, {
+        method: "GET",
+        headers: {
+          "User-Agent": "SocialFlow-CatalogSync/1.0",
+          Accept: "text/html,application/xhtml+xml",
+        },
+        signal: controller.signal,
+      });
+      if (!pageRes.ok) {
+        res.status(502).json({ error: `Website phản hồi mã HTTP ${pageRes.status}.` });
+        return;
+      }
+      const html = (await pageRes.text()).slice(0, 120000);
+      const titleMatch = html.match(/<title[^>]*>([^<]{1,200})<\/title>/i);
+      const descMatch = html.match(
+        /<meta[^>]+name=["']description["'][^>]+content=["']([^"']{1,320})["']/i,
+      );
+      const cleanTitle = (titleMatch?.[1] || cleanUrl).replace(/\s+/g, " ").trim();
+      const cleanDesc = (descMatch?.[1] || "").replace(/\s+/g, " ").trim();
+
+      res.json({
+        synced: true,
+        url: cleanUrl,
+        siteTitle: cleanTitle,
+        siteDescription: cleanDesc,
+        syncedAt: new Date().toISOString(),
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (error) {
+    res.status(502).json({
+      synced: false,
+      error: error instanceof Error ? error.message : "Không thể tải dữ liệu từ website.",
+    });
+  }
+});
+
+// 18. Backend 24/7 Autonomous Cron Worker Status, Sync & Manual Sweep
+app.get("/api/automation/cron/status", (_req, res) => {
+  res.json({
+    ...getAutonomousRuntimeStatus(),
+    webhookSecretRequired: Boolean((process.env.INBOUND_WEBHOOK_SECRET || "").trim()),
+  });
+});
+
+app.post("/api/automation/cron/sync", (req, res) => {
+  const { cronEnabled, outboundWebhookUrl, shippingWebhookUrl, posts } = req.body as {
+    cronEnabled?: boolean;
+    outboundWebhookUrl?: string;
+    shippingWebhookUrl?: string;
+    posts?: {
+      id: string;
+      title: string;
+      content: string;
+      targetPage: string;
+      platform: string;
+      scheduledAt: string;
+      status: string;
+    }[];
+  };
+
+  if (outboundWebhookUrl && outboundWebhookUrl.trim() && !isSafeExternalWebhookUrl(outboundWebhookUrl.trim())) {
+    res.status(400).json({
+      error: "URL Webhook đăng bài không hợp lệ. Chỉ chấp nhận endpoint HTTPS công khai.",
+    });
+    return;
+  }
+
+  if (shippingWebhookUrl && shippingWebhookUrl.trim() && !isSafeExternalWebhookUrl(shippingWebhookUrl.trim())) {
+    res.status(400).json({
+      error: "URL Webhook vận chuyển không hợp lệ. Chỉ chấp nhận endpoint HTTPS công khai.",
+    });
+    return;
+  }
+
+  const updated = syncCronQueue({ cronEnabled, outboundWebhookUrl, shippingWebhookUrl, posts });
+  res.json(updated);
+});
+
+app.post("/api/automation/cron/tick", async (req, res) => {
+  const { forceNextOne = false } = (req.body || {}) as { forceNextOne?: boolean };
+  const result = await runCronSweep({ forceNextOne: Boolean(forceNextOne) });
+  res.json({
+    ...result,
+    runtime: getAutonomousRuntimeStatus(),
+  });
+});
+
+// 18b. Daily Biological Clock Routines (07:30 Roast, 08:00 CEO Digest, 12:00 Social Growth, 17:00 Receivables, 20:00 Care)
+app.post("/api/automation/routines/update", (req, res) => {
+  const { id, enabled, timeHHMM } = (req.body || {}) as {
+    id?: string;
+    enabled?: boolean;
+    timeHHMM?: string;
+  };
+  if (!id || typeof id !== "string") {
+    res.status(400).json({ error: "Thiếu mã lịch trình định kỳ." });
+    return;
+  }
+  const updated = updateDailyRoutine({ id, enabled, timeHHMM });
+  if (!updated) {
+    res.status(404).json({ error: "Không tìm thấy lịch trình định kỳ." });
+    return;
+  }
+  res.json({ routine: updated, runtime: getAutonomousRuntimeStatus() });
+});
+
+app.post("/api/automation/routines/trigger", async (req, res) => {
+  const { id } = (req.body || {}) as { id?: string };
+  if (!id || typeof id !== "string") {
+    res.status(400).json({ error: "Thiếu mã lịch trình cần chạy ngay." });
+    return;
+  }
+  const triggered = await triggerDailyRoutineNow(id);
+  if (!triggered) {
+    res.status(404).json({ error: "Không tìm thấy lịch trình định kỳ." });
+    return;
+  }
+  res.json({ routine: triggered, runtime: getAutonomousRuntimeStatus() });
+});
+
+// 19. Inbound Lead & Order Webhook (roarcoffee.vn / Facebook Lead Ads / Make / n8n)
+app.post("/api/webhooks/inbound-lead", (req, res) => {
+  const providedSecret = req.header("x-webhook-secret");
+  if (!verifyInboundWebhookSecret(providedSecret)) {
+    res.status(401).json({
+      error: "Unauthorized webhook request. Missing or invalid x-webhook-secret header.",
+    });
+    return;
+  }
+
+  const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+  const rawName = String(body.customerName || body.name || "").trim();
+  if (rawName.length < 2) {
+    res.status(400).json({
+      error: "Thiếu tên khách hàng (customerName) tối thiểu 2 ký tự.",
+    });
+    return;
+  }
+
+  const event = recordInboundWebhookEvent(body);
+  res.status(201).json({
+    ok: true,
+    eventId: event.id,
+    event,
+    status: "queued_for_crm_and_roast",
+  });
+});
+
+app.post("/api/automation/cron/ack-inbound", (req, res) => {
+  const { ids } = (req.body || {}) as { ids?: string[] };
+  if (!Array.isArray(ids)) {
+    res.status(400).json({ error: "Danh sách ids không hợp lệ." });
+    return;
+  }
+  const acknowledged = markInboundEventsIngested(ids.slice(0, 100));
+  res.json({ acknowledged, runtime: getAutonomousRuntimeStatus() });
+});
+
+// 20. Auto Bank-Transfer Reconciliation Webhook (SePay / Casso / Bank Email Forwarder)
+app.post("/api/webhooks/bank-payment", (req, res) => {
+  const providedSecret = req.header("x-webhook-secret");
+  if (!verifyInboundWebhookSecret(providedSecret)) {
+    res.status(401).json({
+      error: "Unauthorized bank webhook. Missing or invalid x-webhook-secret header.",
+    });
+    return;
+  }
+  const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+  const memo = String(body.content || body.description || body.memo || "").trim();
+  if (memo.length < 3) {
+    res.status(400).json({ error: "Thiếu nội dung chuyển khoản (content / description)." });
+    return;
+  }
+  const event = recordBankPaymentEvent(body);
+  res.status(201).json({
+    ok: true,
+    event,
+    runtime: getAutonomousRuntimeStatus(),
+  });
+});
+
+app.post("/api/automation/cron/ack-bank", (req, res) => {
+  const { ids } = (req.body || {}) as { ids?: string[] };
+  if (!Array.isArray(ids)) {
+    res.status(400).json({ error: "Danh sách ids không hợp lệ." });
+    return;
+  }
+  const acknowledged = markBankPaymentsReconciled(ids.slice(0, 100));
+  res.json({ acknowledged, runtime: getAutonomousRuntimeStatus() });
+});
+
+// 21. Shipping Carrier Auto-Dispatch & Status Sync (GHTK / GHN / ViettelPost)
+app.post("/api/webhooks/shipping-dispatch", async (req, res) => {
+  const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+  const orderCode = String(body.orderCode || "").trim();
+  if (!orderCode) {
+    res.status(400).json({ error: "Thiếu mã đơn hàng (orderCode) để tạo vận đơn." });
+    return;
+  }
+  const result = await dispatchShippingOrder({
+    orderCode,
+    carrier: String(body.carrier || "GHTK"),
+    customerName: String(body.customerName || "Khách hàng ROAR COFFEE"),
+    phone: String(body.phone || ""),
+    shippingAddress: String(body.shippingAddress || ""),
+    codAmountVnd: Number(body.codAmountVnd || 0),
+    weightGrams: Number(body.weightGrams || 500),
+  });
+  res.status(201).json({
+    ok: true,
+    ...result,
+    runtime: getAutonomousRuntimeStatus(),
+  });
+});
+
+app.post("/api/webhooks/shipping-status", (req, res) => {
+  const providedSecret = req.header("x-webhook-secret");
+  if (!verifyInboundWebhookSecret(providedSecret)) {
+    res.status(401).json({
+      error: "Unauthorized shipping webhook. Missing or invalid x-webhook-secret header.",
+    });
+    return;
+  }
+  const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+  if (!body.orderCode && !body.trackingCode) {
+    res.status(400).json({ error: "Thiếu orderCode hoặc trackingCode." });
+    return;
+  }
+  const event = recordShippingStatusWebhook(body);
+  res.status(201).json({
+    ok: true,
+    event,
+    runtime: getAutonomousRuntimeStatus(),
+  });
+});
+
+app.post("/api/automation/cron/ack-shipping", (req, res) => {
+  const { ids } = (req.body || {}) as { ids?: string[] };
+  if (!Array.isArray(ids)) {
+    res.status(400).json({ error: "Danh sách ids không hợp lệ." });
+    return;
+  }
+  const acknowledged = markShippingEventsIngested(ids.slice(0, 100));
+  res.json({ acknowledged, runtime: getAutonomousRuntimeStatus() });
+});
+
 async function startServer() {
+  startAutonomousCronWorker(isSafeExternalWebhookUrl);
   if (process.env.NODE_ENV !== "production") {
     // Serve a clean no-WebSocket @vite/client shim so HMR WebSocket errors never occur behind HTTPS proxies
     app.get("/@vite/client", (_req, res) => {
