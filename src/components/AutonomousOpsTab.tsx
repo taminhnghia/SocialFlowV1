@@ -37,6 +37,7 @@ import {
 } from "../utils/autonomousRules";
 import { buildRecycledPost, findEvergreenWinners } from "../utils/evergreenRecycle";
 import { sendHotLeadAlert } from "../utils/hotLeadAlerts";
+import { apiFetch } from "../utils/localApiRouter";
 import {
   loadOrders,
   saveOrders,
@@ -297,7 +298,7 @@ export function AutonomousOpsTab({
       setRulesVersion((v) => v + 1);
 
       try {
-        const res = await fetch("/api/automation/cron/ack-inbound", {
+        const res = await apiFetch("/api/automation/cron/ack-inbound", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ ids: ackIds }),
@@ -348,7 +349,7 @@ export function AutonomousOpsTab({
 
     if (ackIds.length > 0) {
       try {
-        const res = await fetch("/api/automation/cron/ack-bank", {
+        const res = await apiFetch("/api/automation/cron/ack-bank", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ ids: ackIds }),
@@ -396,7 +397,7 @@ export function AutonomousOpsTab({
 
     if (ackIds.length > 0) {
       try {
-        const res = await fetch("/api/automation/cron/ack-shipping", {
+        const res = await apiFetch("/api/automation/cron/ack-shipping", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ ids: ackIds }),
@@ -412,7 +413,7 @@ export function AutonomousOpsTab({
 
   const fetchRuntimeStatus = useCallback(async () => {
     try {
-      const res = await fetch("/api/automation/cron/status");
+      const res = await apiFetch("/api/automation/cron/status");
       if (!res.ok) return;
       const data = (await res.json()) as CronRuntimeStatus;
       setRuntime(data);
@@ -489,7 +490,7 @@ export function AutonomousOpsTab({
     setSyncingCron(true);
     setBanner(null);
     try {
-      const res = await fetch("/api/automation/cron/sync", {
+      const res = await apiFetch("/api/automation/cron/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -535,7 +536,7 @@ export function AutonomousOpsTab({
     setBanner(null);
     try {
       // Sync latest queue first so server always has current scheduled posts
-      await fetch("/api/automation/cron/sync", {
+      await apiFetch("/api/automation/cron/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -553,7 +554,7 @@ export function AutonomousOpsTab({
         }),
       });
 
-      const res = await fetch("/api/automation/cron/tick", {
+      const res = await apiFetch("/api/automation/cron/tick", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ forceNextOne: true }),
@@ -618,7 +619,7 @@ export function AutonomousOpsTab({
       ];
       const pick = sampleBuyers[Math.floor(Math.random() * sampleBuyers.length)];
 
-      const res = await fetch("/api/webhooks/inbound-lead", {
+      const res = await apiFetch("/api/webhooks/inbound-lead", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(pick),
@@ -754,7 +755,7 @@ export function AutonomousOpsTab({
         return;
       }
 
-      const res = await fetch("/api/webhooks/bank-payment", {
+      const res = await apiFetch("/api/webhooks/bank-payment", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -798,7 +799,7 @@ export function AutonomousOpsTab({
         return;
       }
 
-      const res = await fetch("/api/webhooks/shipping-status", {
+      const res = await apiFetch("/api/webhooks/shipping-status", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

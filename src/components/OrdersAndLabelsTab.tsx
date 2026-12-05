@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import type { ContactLead, Language, PersonaProfile } from "../types/app";
 import { sanitizeRefCode } from "../utils/affiliateProgram";
+import { apiFetch } from "../utils/localApiRouter";
 import {
   computeOrderNetProfitVnd,
   exportDeliveryNotePdf,
@@ -388,7 +389,7 @@ export function OrdersAndLabelsTab({
   ) => {
     setDispatchingOrderId(order.id);
     try {
-      const res = await fetch("/api/webhooks/shipping-dispatch", {
+      const res = await apiFetch("/api/webhooks/shipping-dispatch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

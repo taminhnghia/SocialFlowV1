@@ -37,6 +37,7 @@ import type {
 import { aiPost } from "../utils/aiClient";
 import { downloadPhoneImportTemplate, parsePhoneContactsFile } from "../utils/exportReports";
 import { getHotAlertSettings, sendHotLeadAlert } from "../utils/hotLeadAlerts";
+import { apiFetch } from "../utils/localApiRouter";
 import {
   buildAutoQuoteSnippet,
   formatVnd,
@@ -564,7 +565,7 @@ export function NetworkCrmView({
     setSyncingSite(true);
     setSyncSiteResult(null);
     try {
-      const response = await fetch("/api/catalog/sync-url", {
+      const response = await apiFetch("/api/catalog/sync-url", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: syncUrl.trim() }),

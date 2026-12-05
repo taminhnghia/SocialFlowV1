@@ -12,6 +12,7 @@ import {
   Tag,
 } from "lucide-react";
 import type { Language } from "../types/app";
+import { apiFetch } from "../utils/localApiRouter";
 import { sanitizeRefCode } from "../utils/affiliateProgram";
 import {
   loadOrders,
@@ -143,7 +144,7 @@ export function SelfOrderPortalView({
 
     try {
       // 1. Dispatch real backend Inbound Webhook so server records & alerts 24/7
-      await fetch("/api/webhooks/inbound-lead", {
+      await apiFetch("/api/webhooks/inbound-lead", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

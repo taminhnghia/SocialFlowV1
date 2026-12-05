@@ -1,5 +1,6 @@
 import type { B2BDealCard } from "../components/B2BSalesKanbanTab";
 import type { ContactLead, Language, ScheduledPost } from "../types/app";
+import { apiFetch } from "./localApiRouter";
 import { getHotAlertSettings, getInMemoryTelegramToken } from "./hotLeadAlerts";
 import { loadOrders, type RoarOrderRecord } from "./orderLabelsPdf";
 import { formatVnd, loadProductCatalog, type CatalogProduct } from "./productCatalog";
@@ -187,7 +188,7 @@ export async function sendCeoDigestNotification(digestText: string): Promise<{
   if (botToken && cfg.telegramChatId.trim()) {
     anyConfigured = true;
     try {
-      const res = await fetch("/api/alerts/telegram", {
+      const res = await apiFetch("/api/alerts/telegram", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -211,7 +212,7 @@ export async function sendCeoDigestNotification(digestText: string): Promise<{
   if (cfg.zaloWebhookUrl.trim()) {
     anyConfigured = true;
     try {
-      const res = await fetch("/api/webhooks/test", {
+      const res = await apiFetch("/api/webhooks/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

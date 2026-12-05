@@ -23,6 +23,7 @@ import type {
   PersonaProfile,
   ScheduledPost,
 } from "../types/app";
+import { apiFetch } from "../utils/localApiRouter";
 import { loadOrders } from "../utils/orderLabelsPdf";
 import { runDueRecurringSubscriptions } from "../utils/recurringSubscriptions";
 import {
@@ -89,7 +90,7 @@ export function SocialGrowthAutopilotTab({
 
   const fetchServerRoutines = useCallback(async () => {
     try {
-      const res = await fetch("/api/automation/cron/status");
+      const res = await apiFetch("/api/automation/cron/status");
       if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data.dailyRoutines)) {
@@ -219,7 +220,7 @@ export function SocialGrowthAutopilotTab({
 
   const handleToggleRoutine = async (routine: DailyRoutineItem) => {
     try {
-      const res = await fetch("/api/automation/routines/update", {
+      const res = await apiFetch("/api/automation/routines/update", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: routine.id, enabled: !routine.enabled }),
@@ -235,7 +236,7 @@ export function SocialGrowthAutopilotTab({
 
   const handleUpdateRoutineTime = async (routineId: string, timeHHMM: string) => {
     try {
-      const res = await fetch("/api/automation/routines/update", {
+      const res = await apiFetch("/api/automation/routines/update", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: routineId, timeHHMM }),
@@ -252,7 +253,7 @@ export function SocialGrowthAutopilotTab({
   const handleTriggerRoutineNow = async (routine: DailyRoutineItem) => {
     setRunningRoutineId(routine.id);
     try {
-      const res = await fetch("/api/automation/routines/trigger", {
+      const res = await apiFetch("/api/automation/routines/trigger", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: routine.id }),

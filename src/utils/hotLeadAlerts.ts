@@ -1,4 +1,5 @@
 // Real-Time Hot-Lead Alert Dispatcher (Telegram Bot API + Zalo OA / Custom HTTPS Webhook)
+import { apiFetch } from "./localApiRouter";
 
 const ALERT_SETTINGS_KEY = "socialflow_hot_alert_cfg_v1";
 
@@ -78,7 +79,7 @@ export async function sendHotLeadAlert(payload: {
   if (botToken && cfg.telegramChatId.trim()) {
     anyConfigured = true;
     try {
-      const res = await fetch("/api/alerts/telegram", {
+      const res = await apiFetch("/api/alerts/telegram", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -103,7 +104,7 @@ export async function sendHotLeadAlert(payload: {
   if (cfg.zaloWebhookUrl.trim()) {
     anyConfigured = true;
     try {
-      const res = await fetch("/api/webhooks/test", {
+      const res = await apiFetch("/api/webhooks/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

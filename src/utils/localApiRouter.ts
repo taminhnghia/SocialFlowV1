@@ -449,55 +449,43 @@ function handleStaticApiRequest(url: string, init?: RequestInit): Response | nul
   return null;
 }
 
-let installed = false;
 let staticHostDetected = false;
 
-export function installStaticApiFallback(): void {
-  if (installed || typeof window === "undefined" || typeof window.fetch !== "function") return;
-  installed = true;
-  const nativeFetch = window.fetch.bind(window);
+export async function apiFetch(url: string, init?: RequestInit): Promise<Response> {
+  if (typeof window === "undefined") {
+    return makeJson({ error: "Browser runtime required" }, 503);
+  }
 
-  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const urlStr =
-      typeof input === "string"
-        ? input
-        : input instanceof URL
-          ? input.pathname + input.search
-          : input.url;
+  const relativeApiPath = url.startsWith("/api/")
+    ? url
+    : url.startsWith(window.location.origin + "/api/")
+      ? url.slice(window.location.origin.length)
+      : url;
 
-    // Only intercept relative same-origin /api/* routes (never touch Firebase, Google, or external APIs)
-    const isLocalApi =
-      urlStr.startsWith("/api/") ||
-      (urlStr.startsWith(window.location.origin + "/api/") && !urlStr.includes("googleapis.com"));
+  if (staticHostDetected && relativeApiPath.startsWith("/api/")) {
+    const localResp = handleStaticApiRequest(relativeApiPath, init);
+    if (localResp) return localResp;
+  }
 
-    if (!isLocalApi) {
-      return nativeFetch(input, init);
-    }
-
-    const relativeApiPath = urlStr.startsWith("/api/")
-      ? urlStr
-      : urlStr.slice(window.location.origin.length);
-
-    if (staticHostDetected) {
-      const localResp = handleStaticApiRequest(relativeApiPath, init);
-      if (localResp) return localResp;
-    }
-
-    try {
-      const resp = await nativeFetch(input, init);
-      const ct = resp.headers.get("content-type") || "";
-      // On Vercel Static SPA hosting, unknown /api/* routes rewrite to text/html (index.html) or 404/405
-      if (!ct.includes("application/json") || resp.status === 404 || resp.status === 405) {
-        staticHostDetected = true;
-        const localResp = handleStaticApiRequest(relativeApiPath, init);
-        if (localResp) return localResp;
-      }
-      return resp;
-    } catch {
+  try {
+    const resp = await window.fetch(url, init);
+    const ct = resp.headers.get("content-type") || "";
+    // On static hosts (Vercel Free / Netlify), /api/* rewrites to index.html or returns 404/405
+    if (
+      relativeApiPath.startsWith("/api/") &&
+      (!ct.includes("application/json") || resp.status === 404 || resp.status === 405)
+    ) {
       staticHostDetected = true;
       const localResp = handleStaticApiRequest(relativeApiPath, init);
       if (localResp) return localResp;
-      return makeJson({ error: "Offline static mode" }, 503);
     }
-  };
+    return resp;
+  } catch {
+    if (relativeApiPath.startsWith("/api/")) {
+      staticHostDetected = true;
+      const localResp = handleStaticApiRequest(relativeApiPath, init);
+      if (localResp) return localResp;
+    }
+    return makeJson({ error: "Offline static mode" }, 503);
+  }
 }

@@ -1,4 +1,5 @@
 import type { ScheduledPost } from "../types/app";
+import { apiFetch } from "./localApiRouter";
 
 const WEBHOOK_STORAGE_KEY = "socialflow_auto_webhook_v1";
 
@@ -122,7 +123,7 @@ export async function dispatchLivePublish(post: ScheduledPost): Promise<{
   if (fb.pageId && fb.pageAccessToken && (post.platform === "facebook" || post.platform === "group")) {
     anyExternal = true;
     try {
-      const res = await fetch("/api/social/publish-facebook", {
+      const res = await apiFetch("/api/social/publish-facebook", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -148,7 +149,7 @@ export async function dispatchLivePublish(post: ScheduledPost): Promise<{
   if (cfg.autoDispatchWebhook && cfg.webhookUrl.trim()) {
     anyExternal = true;
     try {
-      const res = await fetch("/api/webhooks/test", {
+      const res = await apiFetch("/api/webhooks/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

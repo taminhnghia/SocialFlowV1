@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { TRANSLATIONS } from "../i18n/translations";
 import type { AntiBanConfig, CloudBackupSnapshot, Language } from "../types/app";
+import { apiFetch } from "../utils/localApiRouter";
 import {
   clearInMemoryTelegramToken,
   getHotAlertSettings,
@@ -219,7 +220,7 @@ export function SecurityCloudView({
     setTestingWebhook(true);
     setWebhookResult(null);
     try {
-      const response = await fetch("/api/webhooks/test", {
+      const response = await apiFetch("/api/webhooks/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
